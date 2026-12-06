@@ -1,0 +1,230 @@
+package pl.strojenie.fortepianow.ui
+
+import android.app.Activity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.view.WindowCompat
+import java.util.Locale
+import pl.strojenie.fortepianow.engine.Pitch
+import pl.strojenie.fortepianow.engine.Quality
+
+private val PL = Locale("pl", "PL")
+private val NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "B", "H")
+
+fun noteLabel(midi: Int): String = NAMES[midi % 12] + (midi / 12 - 1)
+
+@Composable
+fun MainScreen(vm: TunerViewModel) {
+    val st by vm.state.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (st.theme) {
+        ThemeMode.NIGHT -> true
+        ThemeMode.DAY -> false
+        ThemeMode.AUTO -> systemDark
+    }
+    val pal = if (dark) NightPalette else DayPalette
+
+    val view = LocalView.current
+    SideEffect {
+        val win = (view.context as? Activity)?.window
+        if (win != null) {
+            val c = WindowCompat.getInsetsController(win, view)
+            c.isAppearanceLightStatusBars = !pal.dark
+            c.isAppearanceLightNavigationBars = !pal.dark
+        }
+    }
+
+    var menu by remember { mutableStateOf(false) }
+    var fine by remember { mutableStateOf(false) }
+
+    CompositionLocalProvider(LocalPalette provides pal) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
+            val landscape = maxWidth > maxHeight
+            val r = st.reading
+            val good = r != null && r.quality == Quality.GOOD && r.f0 > 0.0
+            val shownMidi = st.lockedMidi ?: st.midi
+            val targetHz = if (shownMidi != 0) Pitch.midiToHz(shownMidi, st.a4) else 0.0
+            val cents: Double? = if (good) r!!.cents else null
+            val hzShown: Double = if (good) r!!.f0 else targetHz
+            val stale = good && r!!.stale
+            val hint = when {
+                st.micDenied -> "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji."
+                r?.quality == Quality.CLIPPING -> "Przesterowanie – oddal mikrofon lub zagraj ciszej"
+                r?.quality == Quality.WEAK_SIGNAL -> "Sygnał zbyt słaby – zbliż mikrofon"
+                else -> "Zagraj dźwięk"
+            }
+
+            Column(Modifier.fillMaxSize()) {
+                // ----- Pasek górny -----
+                Box(
+                    Modifier.fillMaxWidth().background(pal.bar)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().height(if (landscape) 48.dp else 56.dp).padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        IconPill {
+                            IconButton(if (st.lockedMidi != null) IconType.LOCK else IconType.LOCK_OPEN,
+                                active = st.lockedMidi != null) {
+                                if (st.lockedMidi != null) vm.unlock()
+                            }
+                            IconButton(IconType.FREEZE, active = st.frozen) { vm.toggleFreeze() }
+                            IconButton(IconType.SPEAKER, active = st.tone) { vm.toggleTone() }
+                        }
+                        Box(Modifier.width(8.dp))
+                        IconPill { IconButton(IconType.MORE, active = false) { menu = true } }
+                    }
+                }
+
+                val side = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+
+                // ----- Nazwa dźwięku i częstotliwość -----
+                Readout(
+                    note = if (shownMidi != 0) noteLabel(shownMidi) else "–",
+                    hz = hzShown, cents = if (good) r!!.cents else 0.0, hasHz = shownMidi != 0,
+                    active = good, stale = stale, landscape = landscape,
+                    modifier = side.fillMaxWidth()
+                )
+
+                // ----- Strobo -----
+                StrobeView(
+                    cents = cents, stale = stale, fine = fine, onToggleFine = { fine = !fine },
+                    modifier = Modifier.fillMaxWidth().height(if (landscape) 62.dp else 84.dp)
+                )
+                Box(Modifier.fillMaxWidth().height(if (landscape) 4.dp else 28.dp), contentAlignment = Alignment.Center) {
+                    if (!landscape && good) {
+                        Text(
+                            String.format(PL, "%.2f Hz", r!!.f0), color = pal.text, fontSize = 17.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                // ----- Widmo -----
+                SpectrumPanel(
+                    slice = if (good) r!!.slice else null, stale = stale, hint = hint,
+                    modifier = side.weight(1f).fillMaxWidth().padding(horizontal = if (landscape) 6.dp else 0.dp)
+                )
+
+                // ----- Klawiatura -----
+                Box(Modifier.fillMaxWidth().background(pal.keyGap)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+                    KeyboardView(
+                        activeMidi = shownMidi, locked = st.lockedMidi != null, dimmed = stale,
+                        fitAll = landscape, onTapKey = { vm.tapKey(it) },
+                        modifier = Modifier.fillMaxWidth().height(if (landscape) 96.dp else 150.dp)
+                    )
+                }
+            }
+
+            if (menu) SettingsDialog(st, vm) { menu = false }
+        }
+    }
+}
+
+@Composable
+private fun Readout(
+    note: String, hz: Double, cents: Double, hasHz: Boolean,
+    active: Boolean, stale: Boolean, landscape: Boolean, modifier: Modifier
+) {
+    val pal = LocalPalette.current
+    val noteColor = if (active) (if (stale) pal.accent.copy(alpha = 0.55f) else pal.accent) else pal.dim
+    val line = if (hasHz) String.format(PL, "%.2f Hz %+.2f ¢", hz, cents) else "– Hz"
+    val lineColor = if (active) pal.text else pal.dim
+    if (landscape) {
+        Row(modifier.height(54.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center) {
+            Text(note, color = noteColor, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.width(16.dp))
+            Text(line, color = lineColor, fontSize = 22.sp)
+        }
+    } else {
+        Column(modifier.height(112.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Text(note, color = noteColor, fontSize = 56.sp, fontWeight = FontWeight.Bold)
+            Text(line, color = lineColor, fontSize = 24.sp)
+        }
+    }
+}
+
+@Composable
+private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val pal = LocalPalette.current
+    Box(
+        Modifier.height(40.dp).background(if (selected) pal.accent else pal.pill, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick).padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = if (selected) pal.bar else pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Unit) {
+    val pal = LocalPalette.current
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier.fillMaxWidth().background(pal.bar, RoundedCornerShape(20.dp)).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Wygląd", color = pal.dim, fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (m in ThemeMode.values()) Chip(m.label, st.theme == m) { vm.setTheme(m) }
+            }
+            Text("Strój A4", color = pal.dim, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("−1", false) { vm.setA4(st.a4 - 1.0) }
+                Chip("−0,1", false) { vm.setA4(st.a4 - 0.1) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(String.format(PL, "%.1f", st.a4), color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                Chip("+0,1", false) { vm.setA4(st.a4 + 0.1) }
+                Chip("+1", false) { vm.setA4(st.a4 + 1.0) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("440", st.a4 == 440.0) { vm.setA4(440.0) }
+                Chip("442", st.a4 == 442.0) { vm.setA4(442.0) }
+                Chip("415", st.a4 == 415.0) { vm.setA4(415.0) }
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
+        }
+    }
+}

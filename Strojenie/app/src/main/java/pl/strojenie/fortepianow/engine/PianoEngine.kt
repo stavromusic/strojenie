@@ -1,0 +1,269 @@
+package pl.strojenie.fortepianow.engine
+
+import kotlin.math.*
+
+/** Przeliczenia częstotliwość <-> centy <-> nuty. */
+object Pitch {
+    /** Odchylenie f względem fRef w centach. */
+    fun cents(f: Double, fRef: Double): Double = 1200.0 * ln(f / fRef) / ln(2.0)
+
+    /** Częstotliwość nuty MIDI (A4 = 69) przy zadanym A4. */
+    fun midiToHz(midi: Int, a4: Double = 440.0): Double = a4 * 2.0.pow((midi - 69) / 12.0)
+
+    /** Numer MIDI dla fortepianu: klawisz 1..88 -> MIDI 21..108. */
+    fun keyToMidi(key: Int): Int = key + 20
+
+    private val names = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+    fun noteName(midi: Int): String = names[midi % 12] + (midi / 12 - 1)
+}
+
+/** FFT radix-2 (in-place). Rozmiar musi być potęgą dwójki. */
+object Fft {
+    fun transform(re: DoubleArray, im: DoubleArray) {
+        val n = re.size
+        require(n and (n - 1) == 0) { "Rozmiar FFT musi być potęgą 2" }
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+            j = j xor bit
+            if (i < j) {
+                var t = re[i]; re[i] = re[j]; re[j] = t
+                t = im[i]; im[i] = im[j]; im[j] = t
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2.0 * PI / len
+            val wr = cos(ang); val wi = sin(ang)
+            var i = 0
+            while (i < n) {
+                var cr = 1.0; var ci = 0.0
+                for (k in 0 until len / 2) {
+                    val ur = re[i + k]; val ui = im[i + k]
+                    val vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci
+                    val vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr
+                    re[i + k] = ur + vr; im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
+                    val ncr = cr * wr - ci * wi
+                    ci = cr * wi + ci * wr
+                    cr = ncr
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+}
+
+/** Widmo amplitudowe z oknem Hanna. */
+class Spectrum(val sampleRate: Double, val magnitude: DoubleArray) {
+    val binHz: Double get() = sampleRate / (magnitude.size * 2)
+
+    companion object {
+        fun from(samples: DoubleArray, sampleRate: Double, fftSize: Int = 1 shl 16): Spectrum {
+            val re = DoubleArray(fftSize)
+            val im = DoubleArray(fftSize)
+            val n = min(samples.size, fftSize)
+            for (i in 0 until n) {
+                val w = 0.5 - 0.5 * cos(2.0 * PI * i / (n - 1))
+                re[i] = samples[i] * w
+            }
+            Fft.transform(re, im)
+            val mag = DoubleArray(fftSize / 2) { hypot(re[it], im[it]) }
+            return Spectrum(sampleRate, mag)
+        }
+    }
+
+    /** Szczyt w oknie [fLo, fHi] z interpolacją paraboliczną (na logarytmie amplitudy). */
+    fun peak(fLo: Double, fHi: Double): Peak? {
+        val lo = max(1, (fLo / binHz).toInt())
+        val hi = min(magnitude.size - 2, ceil(fHi / binHz).toInt())
+        if (hi <= lo) return null
+        var best = lo
+        for (i in lo..hi) if (magnitude[i] > magnitude[best]) best = i
+        if (best <= 1 || best >= magnitude.size - 2) return null
+        val a = ln(magnitude[best - 1] + 1e-12)
+        val b = ln(magnitude[best] + 1e-12)
+        val c = ln(magnitude[best + 1] + 1e-12)
+        val denom = a - 2 * b + c
+        val delta = if (abs(denom) < 1e-12) 0.0 else 0.5 * (a - c) / denom
+        return Peak((best + delta) * binHz, magnitude[best])
+    }
+
+    /** Mediana amplitudy w paśmie [fLo, fHi] - poziom szumu niezależny od pojedynczych alikwotów. */
+    fun medianMagnitude(fLo: Double, fHi: Double): Double {
+        val lo = max(2, (fLo / binHz).toInt())
+        val hi = min(magnitude.size - 2, (fHi / binHz).toInt())
+        if (hi <= lo) return 0.0
+        val copy = magnitude.copyOfRange(lo, hi + 1)
+        copy.sort()
+        return copy[copy.size / 2]
+    }
+
+    /** Średnia amplituda w oknie - do oceny szumu tła. */
+    fun noiseFloor(fLo: Double, fHi: Double): Double {
+        val lo = max(1, (fLo / binHz).toInt())
+        val hi = min(magnitude.size - 1, (fHi / binHz).toInt())
+        if (hi <= lo) return 0.0
+        var s = 0.0
+        for (i in lo..hi) s += magnitude[i]
+        return s / (hi - lo + 1)
+    }
+}
+
+data class Peak(val freq: Double, val amplitude: Double)
+
+data class Partial(val n: Int, val freq: Double, val amplitude: Double)
+
+data class StringAnalysis(
+    val f0: Double,                 // częstotliwość podstawowa po uwzględnieniu nieharmoniczności
+    val inharmonicityB: Double,     // współczynnik B w f_n = n f0 sqrt(1 + B n^2)
+    val partials: List<Partial>,
+    val snr: Double,                // najsilniejszy alikwot / mediana widma (jakość pomiaru)
+    val residualCents: Double = 0.0,   // RMS reszt dopasowania modelu nieharmoniczności (ct)
+    val droppedPartials: Int = 0       // liczba odrzuconych, zaburzonych alikwotów
+)
+
+object InharmonicityAnalyzer {
+
+    /** Najwyższe B, jakie uznajemy za wiarygodne (fortepiany: do ok. 1e-2 w ekstremalnej górze). */
+    const val MAX_PLAUSIBLE_B = 0.03
+
+    /**
+     * Mierzy współczynnik B pojedynczej struny.
+     * @param approxF0 przybliżona częstotliwość (np. z temperacji lub z poprzedniego pomiaru)
+     * @param maxPartials liczba alikwotów branych pod uwagę
+     * @param searchCents zakres szukania alikwotów wokół oczekiwanej pozycji (±centy); przy
+     *        mocno odstrojonym instrumencie (podniesienie stroju) trzeba go poszerzyć do ok. 60
+     * @param priorB spodziewane B (z pomiarów lub modelu). Dzięki niemu w dyszkancie, gdzie B jest
+     *        duże, alikwoty nie wypadają poza okno szukania. Wynik od niego nie zależy, o ile
+     *        znaleziono co najmniej dwa alikwoty.
+     *
+     * Alikwoty dodawane są stopniowo (3, 5, 8, 12, 16): po każdej rundzie f0 i B są dopasowywane
+     * ponownie, więc kolejne alikwoty szukane są już w dobrze przewidzianych miejscach.
+     * Wystarczą dwa alikwoty (wysoki dyszkant ma ich mało) - wtedy B wynika z ich stosunku.
+     */
+    fun analyze(
+        spec: Spectrum, approxF0: Double, maxPartials: Int = 16, searchCents: Double = 20.0,
+        priorB: Double = 0.0
+    ): StringAnalysis? {
+        var f0 = approxF0
+        var b = priorB
+        var found = emptyList<Partial>()
+        var residual = 0.0
+        var dropped = 0
+        val nyquist = spec.sampleRate / 2 * 0.95
+
+        for ((round, limit) in intArrayOf(3, 5, 8, 12, 16).withIndex()) {
+            val maxN = min(limit, maxPartials)
+            val list = ArrayList<Partial>()
+            for (n in 1..maxN) {
+                val expected = n * f0 * sqrt(1 + b * n * n)
+                if (expected > nyquist) break
+                // W pierwszej rundzie okno rośnie o niepewność B (1731 ct * B * n^2), by nie zgubić alikwotów.
+                val uncertainty = if (round == 0) min(60.0, 1731.0 * priorB * n * n) else 0.0
+                val tol = max(spec.binHz * 3, expected * (2.0.pow((searchCents + uncertainty) / 1200.0) - 1.0))
+                val p = spec.peak(expected - tol, expected + tol) ?: continue
+                val floor = spec.noiseFloor(expected * 0.8, expected * 1.2)
+                if (p.amplitude > floor * 6) list += Partial(n, p.freq, p.amplitude)
+            }
+            if (list.size >= 2) {
+                val rf = robustFit(list) ?: return null
+                if (rf.b > MAX_PLAUSIBLE_B) return null
+                f0 = rf.f0; b = rf.b
+                found = rf.kept
+                residual = rf.rmsCents; dropped = rf.dropped
+            } else {
+                if (round == 0) return null
+                break
+            }
+        }
+        if (found.isEmpty()) return null
+        val strongest = found.maxOf { it.amplitude }
+        // Szum: mediana widma w paśmie użytecznym (odporna na same alikwoty, w odróżnieniu od średniej).
+        val noise = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+        return StringAnalysis(f0, b, found, strongest / noise, residual, dropped)
+    }
+
+    /**
+     * Regresja liniowa: (f_n / n)^2 = f0^2 + f0^2 B n^2  ->  y = a + c x, x = n^2.
+     * Ważona amplitudą, aby słabe alikwoty nie psuły dopasowania.
+     */
+    private fun fit(parts: List<Partial>): Pair<Double, Double>? {
+        var sw = 0.0; var sx = 0.0; var sy = 0.0; var sxx = 0.0; var sxy = 0.0
+        for (p in parts) {
+            val w = ln(1 + p.amplitude)
+            val x = (p.n * p.n).toDouble()
+            val y = (p.freq / p.n).pow(2)
+            sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y
+        }
+        val d = sw * sxx - sx * sx
+        if (abs(d) < 1e-9) return null
+        val c = (sw * sxy - sx * sy) / d
+        val a = (sy - c * sx) / sw
+        if (a <= 0) return null
+        val f0 = sqrt(a)
+        val b = (c / a).coerceAtLeast(0.0)
+        return f0 to b
+    }
+
+    private class RobustFit(
+        val f0: Double, val b: Double, val kept: List<Partial>, val rmsCents: Double, val dropped: Int
+    )
+
+    private const val TRIM_THRESHOLD_CENTS = 1.5   // alikwot odstający od modelu o więcej niż to jest odrzucany
+    private const val MIN_KEEP = 5
+    private const val MAX_DROP = 3
+
+    /** Reszty dopasowania w centach: zmierzona częstotliwość alikwotu względem modelu. */
+    private fun residuals(parts: List<Partial>, f0: Double, b: Double): List<Double> =
+        parts.map { 1200.0 * ln(it.freq / (it.n * f0 * sqrt(1 + b * it.n * it.n))) / ln(2.0) }
+
+    /**
+     * Dopasowanie z odrzucaniem zaburzonych alikwotów (np. przez dudnienia strun chóru):
+     * najgorszy alikwot jest usuwany, dopóki jego reszta przekracza próg (do MAX_DROP usunięć,
+     * zostaje co najmniej MIN_KEEP). Czyste struny nie są ruszane.
+     */
+    private fun robustFit(parts: List<Partial>): RobustFit? {
+        val cur = parts.toMutableList()
+        var r = fit(cur) ?: return null
+        var dropped = 0
+        while (dropped < MAX_DROP && cur.size > MIN_KEEP) {
+            val res = residuals(cur, r.first, r.second)
+            val worst = res.indices.maxByOrNull { abs(res[it]) } ?: break
+            if (abs(res[worst]) <= TRIM_THRESHOLD_CENTS) break
+            cur.removeAt(worst)
+            r = fit(cur) ?: return null
+            dropped++
+        }
+        val res = residuals(cur, r.first, r.second)
+        var sum = 0.0
+        for (v in res) sum += v * v
+        return RobustFit(r.first, r.second, cur, sqrt(sum / res.size), dropped)
+    }
+}
+
+/** Stabilizacja odczytu: mediana z ostatnich N pomiarów + odrzucanie wartości odstających. */
+class ReadingSmoother(private val size: Int = 7) {
+    private val buf = ArrayDeque<Double>()
+    fun add(v: Double): Double {
+        buf.addLast(v)
+        if (buf.size > size) buf.removeFirst()
+        val s = buf.sorted()
+        return s[s.size / 2]
+    }
+    fun reset() = buf.clear()
+}
+
+/** Dudnienia: częstotliwość dudnień (Hz) między dwoma strunami / alikwotami. */
+object Beats {
+    fun beatHz(f1: Double, f2: Double): Double = abs(f1 - f2)
+
+    /** Dudnienia między n-tym alikwotem nuty niższej a m-tym nuty wyższej (np. oktawa 2:1). */
+    fun partialBeat(fLow: Double, bLow: Double, n: Int, fHigh: Double, bHigh: Double, m: Int): Double {
+        val a = n * fLow * sqrt(1 + bLow * n * n)
+        val c = m * fHigh * sqrt(1 + bHigh * m * m)
+        return abs(a - c)
+    }
+}
