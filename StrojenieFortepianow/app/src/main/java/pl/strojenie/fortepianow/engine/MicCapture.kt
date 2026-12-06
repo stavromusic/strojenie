@@ -1,0 +1,312 @@
+package pl.strojenie.fortepianow.engine
+
+import android.annotation.SuppressLint
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Build
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sqrt
+import kotlin.math.min
+
+/**
+ * Przechwytywanie dźwięku z mikrofonu do bufora kołowego.
+ *
+ * Wymaga uprawnienia RECORD_AUDIO (sprawdź i poproś o nie PRZED wywołaniem start()).
+ * Do pomiarów używamy źródła UNPROCESSED (API 24+), które omija automatyczną regulację
+ * wzmocnienia, redukcję szumów i korekcję - te funkcje fałszują amplitudy alikwotów.
+ */
+class MicCapture(
+    val sampleRate: Int = 44100,
+    private val preferredDevice: AudioDeviceInfo? = null   // np. zewnętrzny mikrofon USB
+) {
+    companion object {
+        const val WINDOW = 1 shl 16        // 65536 próbek ~ 1,49 s przy 44,1 kHz (pomiar pojedynczej struny)
+        const val RING = 1 shl 18          // 262144 próbek ~ 5,9 s (analiza unisonu potrzebuje ok. 4 s)
+    }
+
+    private val ring = DoubleArray(RING)
+    private var writePos = 0
+    private var filled = 0
+    private val lock = Any()
+
+    @Volatile private var running = false
+    @Volatile var peakLevel = 0.0          // 0..1, szczyt z ostatniego bloku
+        private set
+    @Volatile var clipped = false          // true, gdy w ostatnim bloku było przesterowanie
+        private set
+
+    private var record: AudioRecord? = null
+    private var thread: Thread? = null
+
+    /** Czy bufor jest już pełny (można analizować pełne okno). */
+    val isWindowFull: Boolean get() = synchronized(lock) { filled >= WINDOW }
+
+    /** Liczba próbek zgromadzonych w buforze (maks. RING). */
+    val availableSamples: Int get() = synchronized(lock) { filled }
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (running) return true
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) return false
+        val bufBytes = max(minBuf, 8192) * 2
+
+        val sources = buildList {
+            if (Build.VERSION.SDK_INT >= 24) add(MediaRecorder.AudioSource.UNPROCESSED)
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            add(MediaRecorder.AudioSource.MIC)
+        }
+        var rec: AudioRecord? = null
+        for (src in sources) {
+            val r = AudioRecord(
+                src, sampleRate, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, bufBytes
+            )
+            if (r.state == AudioRecord.STATE_INITIALIZED) { rec = r; break } else r.release()
+        }
+        val recorder = rec ?: return false   // wartość stała: bezpieczne użycie także w wątku
+        if (Build.VERSION.SDK_INT >= 23 && preferredDevice != null) {
+            recorder.setPreferredDevice(preferredDevice)
+        }
+
+        synchronized(lock) { writePos = 0; filled = 0 }
+        record = recorder
+        running = true
+        recorder.startRecording()
+
+        thread = Thread({
+            val block = ShortArray(2048)
+            while (running) {
+                val n = recorder.read(block, 0, block.size)
+                if (n <= 0) continue
+                var peak = 0
+                synchronized(lock) {
+                    for (i in 0 until n) {
+                        val s = block[i].toInt()
+                        peak = max(peak, abs(s))
+                        ring[writePos] = s / 32768.0
+                        writePos = (writePos + 1) % RING
+                    }
+                    filled = minOf(RING, filled + n)
+                }
+                peakLevel = peak / 32768.0
+                clipped = peak >= 32000
+            }
+        }, "MicCapture").also { it.priority = Thread.MAX_PRIORITY; it.start() }
+        return true
+    }
+
+    fun stop() {
+        running = false
+        thread?.join(500)
+        thread = null
+        record?.apply { try { stop() } catch (_: IllegalStateException) {}; release() }
+        record = null
+    }
+
+    /** Kopia ostatnich [length] próbek w kolejności czasowej (domyślnie WINDOW). */
+    fun latestWindow(length: Int = WINDOW): DoubleArray = synchronized(lock) {
+        val len = length.coerceIn(1, RING)
+        val start = Math.floorMod(writePos - len, RING)
+        DoubleArray(len) { ring[(start + it) % RING] }
+    }
+}
+
+/** Jeden odczyt gotowy do wyświetlenia na ekranie strojenia. */
+data class Reading(
+    val f0: Double,
+    val cents: Double,           // odchylenie od docelowej częstotliwości (po wygładzeniu)
+    val inharmonicityB: Double,
+    val snr: Double,
+    val clipped: Boolean,
+    val quality: Quality,
+    val residualCents: Double = 0.0,  // jakość dopasowania modelu nieharmoniczności (RMS, ct)
+    val midi: Int = 0,                // rozpoznany (lub zablokowany) klawisz; 0 = brak
+    val slice: SpectrumSlice? = null,  // wycinek widma do narysowania na ekranie
+    val stale: Boolean = false         // true: odczyt przytrzymany po wybrzmieniu dźwięku
+)
+
+/**
+ * Wycinek widma wokół wybranego alikwotu: [values] (0..1) rozmieszczone równo od -[halfRangeCents]
+ * do +[halfRangeCents] względem celu [centerHz]. [peakCents] to położenie zmierzonego alikwotu
+ * względem celu (ct).
+ */
+class SpectrumSlice(
+    val partial: Int,
+    val centerHz: Double,
+    val halfRangeCents: Double,
+    val values: FloatArray,
+    val peakCents: Double
+)
+
+enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
+
+/**
+ * Łączy przechwytywanie, analizę widma i wygładzanie.
+ * Wywołuj poll() cyklicznie (np. co 200-300 ms) z wątku roboczego, nie z UI.
+ */
+class TuningSession(private val capture: MicCapture) {
+    private val smoother = ReadingSmoother(7)
+
+    companion object {
+        /** Minimalny stosunek najsilniejszego alikwotu do mediany widma, by uznać odczyt za dobry. */
+        const val MIN_SNR = 25.0
+        private const val ONSET_BLOCK = 1024
+        private const val MIN_WINDOW = 8192
+    }
+
+    /**
+     * Okno analizy zaczynające się tuż przed ostatnim uderzeniem klawisza. Stałe okno 1,5 s
+     * rozcieńczało krótki, szybko gasnący dźwięk (dyszkant) ciszą sprzed uderzenia oraz nowszym
+     * szumem; okno od ataku zawiera tylko dźwięk. Gdy dźwięk trwa dłużej niż okno (bas) albo nie
+     * wykryto nowego uderzenia, używane jest pełne okno.
+     */
+    private fun analysisWindow(): DoubleArray {
+        val full = capture.latestWindow()
+        val count = full.size / ONSET_BLOCK
+        val rms = DoubleArray(count) { k ->
+            var sum = 0.0
+            for (i in k * ONSET_BLOCK until (k + 1) * ONSET_BLOCK) sum += full[i] * full[i]
+            sqrt(sum / ONSET_BLOCK)
+        }
+        var maxRms = 0.0
+        for (v in rms) if (v > maxRms) maxRms = v
+        if (maxRms <= 0.0) return full
+        var onset = -1
+        for (k in count - 1 downTo 3) {
+            if (rms[k] >= 0.25 * maxRms && rms[k] > 3.0 * rms[k - 3]) { onset = k; break }
+        }
+        if (onset < 0) return full
+        val start = (onset - 1) * ONSET_BLOCK
+        return if (full.size - start < MIN_WINDOW) full.copyOfRange(full.size - MIN_WINDOW, full.size)
+        else full.copyOfRange(start, full.size)
+    }
+
+    // Stan automatycznego rozpoznawania klawisza (z histerezą: zmiana wymaga dwóch zgodnych odczytów).
+    private var detected: Int? = null
+    private var pending: Int? = null
+    private var smoothedMidi = -1
+
+    /**
+     * @param approxF0 częstotliwość, której się spodziewamy (z krzywej strojenia)
+     * @param targetF0 częstotliwość docelowa, względem której liczymy centy
+     */
+    fun poll(approxF0: Double, targetF0: Double = approxF0, searchCents: Double = 20.0): Reading? {
+        if (!capture.isWindowFull) return null
+        if (capture.clipped) {
+            return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
+        }
+        val spec = Spectrum.from(analysisWindow(), capture.sampleRate.toDouble())
+        // Najpierw wąski zakres (mniej pomyłek); gdy nic nie znajdzie - awaryjnie szeroki (struna
+        // odstrojona o więcej niż ok. 20 ct).
+        val a = InharmonicityAnalyzer.analyze(spec, approxF0, searchCents = searchCents)
+            ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, approxF0, searchCents = 60.0) else null)
+            ?: return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
+        if (a.snr < MIN_SNR) return Reading(a.f0, 0.0, a.inharmonicityB, a.snr, false, Quality.WEAK_SIGNAL)
+
+        val cents = smoother.add(Pitch.cents(a.f0, targetF0))
+        return Reading(a.f0, cents, a.inharmonicityB, a.snr, false, Quality.GOOD, a.residualCents)
+    }
+
+    /**
+     * Pomiar z automatycznym rozpoznawaniem klawisza.
+     *
+     * @param lockedMidi klawisz zablokowany ręcznie albo null (wtedy klawisz jest rozpoznawany)
+     * @param targetsHz  cele podstawowe wszystkich 88 klawiszy (indeks = midi - 21)
+     * @param bs         współczynniki B wszystkich 88 klawiszy
+     */
+    fun pollAuto(
+        lockedMidi: Int?, targetsHz: DoubleArray, bs: DoubleArray, searchCents: Double = 20.0
+    ): Reading? {
+        if (!capture.isWindowFull) return null
+        if (capture.clipped) return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
+        val spec = Spectrum.from(analysisWindow(), capture.sampleRate.toDouble())
+
+        val midi: Int
+        if (lockedMidi != null) {
+            detected = null
+            pending = null
+            midi = lockedMidi
+        } else {
+            val det = NoteDetector.detect(spec, targetsHz, bs)
+            if (det == null) {
+                detected = null
+                pending = null
+                return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
+            }
+            val current = detected
+            if (current == null || det == current || det == pending) {
+                detected = det
+                pending = null
+            } else {
+                pending = det       // nowy klawisz musi się potwierdzić w kolejnym odczycie
+            }
+            midi = detected ?: det
+        }
+
+        if (midi != smoothedMidi) {
+            smoother.reset()
+            smoothedMidi = midi
+        }
+        val target = targetsHz[midi - NoteDetector.FIRST]
+        val priorB = bs[midi - NoteDetector.FIRST]
+        val a = InharmonicityAnalyzer.analyze(spec, target, searchCents = searchCents, priorB = priorB)
+            ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
+            ?: return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi)
+        if (a.snr < MIN_SNR) {
+            return Reading(a.f0, 0.0, a.inharmonicityB, a.snr, false, Quality.WEAK_SIGNAL, midi = midi)
+        }
+        val cents = smoother.add(Pitch.cents(a.f0, target))
+        return Reading(
+            a.f0, cents, a.inharmonicityB, a.snr, false, Quality.GOOD, a.residualCents,
+            midi, buildSlice(spec, a, target)
+        )
+    }
+
+    /** Wycinek widma (+-100 ct) wokół najsilniejszego z pierwszych czterech alikwotów. */
+    private fun buildSlice(spec: Spectrum, a: StringAnalysis, targetF0: Double): SpectrumSlice? {
+        val partial = a.partials.filter { it.n <= 4 }.maxByOrNull { it.amplitude }
+            ?: a.partials.firstOrNull() ?: return null
+        val center = partial.n * targetF0 * sqrt(1.0 + a.inharmonicityB * partial.n * partial.n)
+        val half = 100.0
+        val count = 401
+        val values = FloatArray(count)
+        var maxValue = 0.0
+        for (i in 0 until count) {
+            val cents = -half + 2.0 * half * i / (count - 1)
+            val pos = center * 2.0.pow(cents / 1200.0) / spec.binHz
+            val i0 = floor(pos).toInt()
+            val frac = pos - i0
+            val v = if (i0 >= 0 && i0 + 1 < spec.magnitude.size) {
+                spec.magnitude[i0] * (1.0 - frac) + spec.magnitude[i0 + 1] * frac
+            } else 0.0
+            values[i] = v.toFloat()
+            maxValue = max(maxValue, v)
+        }
+        if (maxValue <= 0.0) return null
+        for (i in values.indices) values[i] = (values[i] / maxValue).toFloat()
+        return SpectrumSlice(partial.n, center, half, values, Pitch.cents(partial.freq, center))
+    }
+
+    /**
+     * Analiza unisonu: ostatnie [seconds] s dźwięku, alikwot o częstotliwości [centerHz].
+     * Zwraca null, dopóki bufor nie zawiera pełnego okna.
+     */
+    fun pollUnison(centerHz: Double, seconds: Double = 4.0): UnisonOutcome? {
+        val need = (seconds * capture.sampleRate).toInt()
+        if (capture.availableSamples < need) return null
+        if (capture.clipped) return UnisonOutcome(UnisonStatus.CLIPPING)
+        val samples = capture.latestWindow(need)
+        return UnisonAnalyzer.analyze(samples, capture.sampleRate.toDouble(), centerHz)
+    }
+
+    /** Wywołaj po przejściu na inną strunę/klawisz. */
+    fun reset() = smoother.reset()
+}
