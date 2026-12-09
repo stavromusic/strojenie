@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -20,7 +19,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -77,37 +75,23 @@ fun KeyboardView(
     val pal = LocalPalette.current
     val dens = LocalDensity.current.density
     val measurer = rememberTextMeasurer()
-    var viewW by remember { mutableIntStateOf(0) }
-    var whiteW by remember(fitAll) { mutableFloatStateOf(0f) }
-    var scroll by remember(fitAll) { mutableFloatStateOf(0f) }
+    // Stan niezależny od rozmiaru widoku: ile białych klawiszy widać i które jest pierwsze od lewej
+    // (w jednostkach białych klawiszy). Szerokość klawisza i przesunięcie liczone są przy rysowaniu.
+    var vis by remember(fitAll) { mutableFloatStateOf(if (fitAll) KeyLayout.WHITE_COUNT.toFloat() else 10f) }
+    var left by remember(fitAll) {
+        mutableFloatStateOf(
+            if (fitAll) 0f else (KeyLayout.whiteIndex(60) - 5f).coerceIn(0f, KeyLayout.WHITE_COUNT - 10f)
+        )
+    }
     val tap by rememberUpdatedState(onTapKey)
-    var inited by remember(fitAll) { mutableIntStateOf(0) }
-
-    val minW = if (viewW > 0) viewW / KeyLayout.WHITE_COUNT.toFloat() else 1f
-    val maxW = if (viewW > 0) viewW / 6f else 1f
-
-    fun clampScroll(sc: Float, w: Float): Float {
-        val content = w * KeyLayout.WHITE_COUNT
-        return sc.coerceIn(0f, max(0f, content - viewW))
-    }
-
-    // Początkowa skala: cała klawiatura (poziomo) albo ok. 10 białych klawiszy (pionowo).
-    LaunchedEffect(viewW, fitAll) {
-        if (viewW > 0 && inited == 0) {
-            whiteW = if (fitAll) minW else (viewW / 10f).coerceIn(minW, maxW)
-            scroll = clampScroll(whiteW * KeyLayout.whiteIndex(60) - viewW / 2f, whiteW)
-            inited = 1
-        }
-    }
 
     // Klawisz rozpoznany poza widocznym fragmentem: płynne przesunięcie, by był na środku.
-    LaunchedEffect(activeMidi, inited) {
-        if (activeMidi in KeyLayout.FIRST..KeyLayout.LAST && viewW > 0 && inited == 1 && whiteW > 0f) {
-            val x = whiteW * KeyLayout.whiteIndex(activeMidi)
-            val margin = whiteW * 1.5f
-            if (x < scroll + margin || x + whiteW > scroll + viewW - margin) {
-                val to = clampScroll(x + whiteW / 2f - viewW / 2f, whiteW)
-                animate(scroll, to, animationSpec = androidx.compose.animation.core.tween(280)) { v, _ -> scroll = v }
+    LaunchedEffect(activeMidi) {
+        if (activeMidi in KeyLayout.FIRST..KeyLayout.LAST) {
+            val k = KeyLayout.whiteIndex(activeMidi).toFloat()
+            if (k < left + 1.5f || k + 1f > left + vis - 1.5f) {
+                val to = (k + 0.5f - vis / 2f).coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - vis))
+                animate(left, to, animationSpec = androidx.compose.animation.core.tween(280)) { v, _ -> left = v }
             }
         }
     }
@@ -115,20 +99,24 @@ fun KeyboardView(
     Canvas(
         modifier
             .clipToBounds()
-            .onSizeChanged { viewW = it.width }
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
-                    if (whiteW > 0f && viewW > 0) {
-                        val nw = (whiteW * zoom).coerceIn(minW, maxW)
-                        val k = nw / whiteW
-                        val ns = (scroll + centroid.x) * k - centroid.x - pan.x
-                        whiteW = nw
-                        scroll = clampScroll(ns, nw)
+                    val wd = size.width.toFloat()
+                    if (wd > 0f) {
+                        val oldW = wd / vis
+                        val nv = (vis / zoom).coerceIn(6f, KeyLayout.WHITE_COUNT.toFloat())
+                        val newW = wd / nv
+                        val keyAtFinger = left + centroid.x / oldW
+                        vis = nv
+                        left = (keyAtFinger - centroid.x / newW - pan.x / newW)
+                            .coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - nv))
                     }
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures { p ->
+                    val whiteW = size.width / vis
+                    val scroll = left * whiteW
                     if (whiteW <= 0f) return@detectTapGestures
                     val h = size.height.toFloat()
                     val x = p.x + scroll
@@ -153,8 +141,9 @@ fun KeyboardView(
                 }
             }
     ) {
-        val w = whiteW
-        if (w <= 0f) return@Canvas
+        if (size.width <= 0f) return@Canvas
+        val w = size.width / vis
+        val scroll = left * w
         val H = size.height
         val onePx = 1f
         val gap = max(1f, (dens * 0.75f).roundToInt().toFloat())

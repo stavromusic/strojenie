@@ -125,17 +125,17 @@ fun StrobeView(
 
         // Jasne pasma strobo.
         if (hasValue) {
-            val period = w / 3f
+            val period = w / 4f
             val ph = phase - floor(phase)
-            val bandW = period * 0.62f
-            val alpha = if (isStale) 0.22f else 0.5f
-            val band = pal.text.copy(alpha = alpha)
+            val bandW = period * 0.5f
+            val alpha = if (isStale) 0.5f else 0.95f
+            val band = pal.accent.copy(alpha = alpha)
             for (k in -4..4) {
                 val bx = cx + (ph + k) * period
                 if (bx + bandW < 0f || bx - bandW > w) continue
                 drawRect(
                     Brush.horizontalGradient(
-                        listOf(Color.Transparent, band, Color.Transparent),
+                        listOf(Color.Transparent, band, band, Color.Transparent),
                         startX = bx - bandW, endX = bx + bandW
                     ),
                     topLeft = Offset(bx - bandW, one), size = androidx.compose.ui.geometry.Size(2 * bandW, h - 2 * one)
@@ -159,17 +159,23 @@ fun StrobeView(
             if (t > sc.maxCents * 1.001f) continue
             for (sgn in intArrayOf(-1, 1)) {
                 val isLabel = sc.labels.contains(t)
-                tickAt(cx + sgn * sc.frac(t) * half, if (isLabel) tickLong else tickShort, pal.dim, 1f)
+                tickAt(cx + sgn * sc.frac(t) * half, if (isLabel) tickLong else tickShort, pal.text, 1f)
             }
         }
         tickAt(cx.toFloat(), tickLong * 1.4f, pal.text, 2f)
 
         // Opisy skali.
         val fs = if (h > 70.dp.toPx()) 20.sp else 17.sp
-        val style = TextStyle(fontSize = fs, color = pal.dim)
+        val style = TextStyle(fontSize = fs, color = pal.text, fontWeight = FontWeight.Medium)
         fun label(text: String, x: Float, st: TextStyle) {
             val r = measurer.measure(text, st, maxLines = 1, softWrap = false)
-            drawText(r, topLeft = Offset(x - r.size.width / 2f, (h - r.size.height) / 2f))
+            val tl = Offset(x - r.size.width / 2f, (h - r.size.height) / 2f)
+            // Obrys w kolorze tła: opisy czytelne także na jasnych pasmach.
+            val halo = measurer.measure(text, st.copy(color = pal.strip), maxLines = 1, softWrap = false)
+            for (dx in intArrayOf(-2, 0, 2)) for (dy in intArrayOf(-2, 0, 2)) {
+                if (dx != 0 || dy != 0) drawText(halo, topLeft = Offset(tl.x + dx, tl.y + dy))
+            }
+            drawText(r, topLeft = tl)
         }
         label("0", cx, TextStyle(fontSize = fs, color = pal.text))
         for (t in sc.labels) {

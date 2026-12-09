@@ -127,6 +127,20 @@ data class StringAnalysis(
 
 object InharmonicityAnalyzer {
 
+    /** Przy dwóch-trzech alikwotach używamy B z modelu, ale nie większego niż to. */
+    private const val MAX_FIXED_B = 1e-3
+
+    /** f0 ze średniej ważonej amplitudą (f_n/n)/sqrt(1+B n^2) przy stałym B. */
+    private fun fixedB(parts: List<Partial>, b: Double): Double {
+        var sw = 0.0; var s = 0.0
+        for (p in parts) {
+            val w = ln(1 + p.amplitude)
+            sw += w
+            s += w * (p.freq / p.n) / sqrt(1 + b * p.n * p.n)
+        }
+        return s / sw
+    }
+
     /** Najwyższe B, jakie uznajemy za wiarygodne (fortepiany: do ok. 1e-2 w ekstremalnej górze). */
     const val MAX_PLAUSIBLE_B = 0.03
 
@@ -153,6 +167,7 @@ object InharmonicityAnalyzer {
         var found = emptyList<Partial>()
         var residual = 0.0
         var dropped = 0
+        var lastList = emptyList<Partial>()
         val nyquist = spec.sampleRate / 2 * 0.95
 
         for ((round, limit) in intArrayOf(3, 5, 8, 12, 16).withIndex()) {
@@ -162,22 +177,42 @@ object InharmonicityAnalyzer {
                 val expected = n * f0 * sqrt(1 + b * n * n)
                 if (expected > nyquist) break
                 // W pierwszej rundzie okno rośnie o niepewność B (1731 ct * B * n^2), by nie zgubić alikwotów.
-                val uncertainty = if (round == 0) min(60.0, 1731.0 * priorB * n * n) else 0.0
+                val uncertainty = if (found.isEmpty()) min(60.0, 1731.0 * priorB * n * n) else 0.0
                 val tol = max(spec.binHz * 3, expected * (2.0.pow((searchCents + uncertainty) / 1200.0) - 1.0))
                 val p = spec.peak(expected - tol, expected + tol) ?: continue
                 val floor = spec.noiseFloor(expected * 0.8, expected * 1.2)
                 if (p.amplitude > floor * 6) list += Partial(n, p.freq, p.amplitude)
             }
-            if (list.size >= 2) {
+            lastList = list
+            if (list.size >= 4) {
                 val rf = robustFit(list) ?: return null
                 if (rf.b > MAX_PLAUSIBLE_B) return null
                 f0 = rf.f0; b = rf.b
                 found = rf.kept
                 residual = rf.rmsCents; dropped = rf.dropped
-            } else {
-                if (round == 0) return null
-                break
+            } else if (list.size >= 2) {
+                // Kilka alikwotów (dyszkant, bas z nieobecnymi niskimi): z dwóch-trzech punktów nie da się
+                // wiarygodnie wyznaczyć B (błąd rośnie lawinowo), więc B zostaje z modelu, a f0 wynika
+                // ze średniej ważonej. Wynik jest stabilny i nie "ucieka" przy zakłóconym alikwocie.
+                val bFix = priorB.coerceAtMost(MAX_FIXED_B)
+                val top = list.maxOf { it.amplitude }
+                val strong = list.filter { it.amplitude >= 0.2 * top }   // szumowe "alikwoty" odpadają
+                f0 = fixedB(strong, bFix); b = bFix
+                found = strong
+                residual = 0.0; dropped = 0
+            } else if (found.isNotEmpty()) {
+                break      // po udanym dopasowaniu brak nowych alikwotów: kończymy
             }
+            // Brak dwóch alikwotów w tej rundzie: szukamy dalej (bas bez podstawowej, np. A0,
+            // ma pierwsze słyszalne alikwoty dopiero od 4.).
+        }
+        if (found.isEmpty()) {
+            // Dyszkant: słychać tylko podstawową. B jest tam małe, więc f0 wynika z jednego piku
+            // (błąd poprawki nieharmoniczności dla n = 1 to ułamek centa).
+            val one = lastList.firstOrNull { it.n == 1 } ?: return null
+            val f0One = one.freq / sqrt(1 + priorB.coerceAtMost(MAX_FIXED_B))
+            val noiseOne = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+            return StringAnalysis(f0One, priorB, listOf(one), one.amplitude / noiseOne, 0.0, 0)
         }
         if (found.isEmpty()) return null
         val strongest = found.maxOf { it.amplitude }

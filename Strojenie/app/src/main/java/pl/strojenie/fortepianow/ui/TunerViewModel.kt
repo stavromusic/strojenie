@@ -27,7 +27,7 @@ data class TunerState(
     val frozen: Boolean = false,        // odczyt zatrzymany
     val tone: Boolean = false,          // gra dźwięk wzorcowy
     val a4: Double = 440.0,
-    val theme: ThemeMode = ThemeMode.NIGHT,
+    val theme: ThemeMode = ThemeMode.AUTO,
     val listening: Boolean = false,
     val micDenied: Boolean = false,
 )
@@ -39,8 +39,8 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(
         TunerState(
             a4 = prefs.getFloat("a4", 440f).toDouble().coerceIn(415.0, 466.0),
-            theme = runCatching { ThemeMode.valueOf(prefs.getString("motyw", "NIGHT") ?: "NIGHT") }
-                .getOrDefault(ThemeMode.NIGHT)
+            theme = runCatching { ThemeMode.valueOf(prefs.getString("motyw", "AUTO") ?: "AUTO") }
+                .getOrDefault(ThemeMode.AUTO)
         )
     )
     val state: StateFlow<TunerState> = _state
@@ -57,8 +57,6 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var lastGoodAt = 0L
 
     companion object {
-        /** Jak długo po wybrzmieniu dźwięku zostaje na ekranie ostatni dobry odczyt. */
-        const val HOLD_MS = 6000L
     }
 
     /* ---------- Ustawienia ---------- */
@@ -159,12 +157,11 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             lastGood = r
             lastGoodAt = now
         } else if (r.quality != Quality.CLIPPING) {
+            // Pomiar zostaje na ekranie do następnego dźwięku (jak w aplikacji wzorcowej).
             val g = lastGood
-            if (g != null && now - lastGoodAt < HOLD_MS && (s.lockedMidi == null || s.lockedMidi == g.midi)) {
-                shown = g.copy(stale = true)
-            }
+            if (g != null && (s.lockedMidi == null || s.lockedMidi == g.midi)) shown = g.copy(stale = true)
         }
-        val midi = s.lockedMidi ?: if (shown.midi != 0) shown.midi else s.midi
+        val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
         _state.update { it.copy(reading = shown, midi = midi) }
     }
 

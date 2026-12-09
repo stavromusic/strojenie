@@ -38,7 +38,7 @@ private val PL = Locale("pl", "PL")
 fun SpectrumPanel(
     slice: SpectrumSlice?,
     stale: Boolean,
-    hint: String,
+    hint: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
@@ -79,8 +79,7 @@ fun SpectrumPanel(
             drawText(r, topLeft = Offset(if (center) x - r.size.width / 2f else x, y))
         }
 
-        if (slice == null) {
-            drawLine(pal.line, Offset(floor(xOf(0f)) + 0.5f, topPad), Offset(floor(xOf(0f)) + 0.5f, h - botPad), 1f)
+        if (hint != null) {
             val r = measurer.measure(hint, TextStyle(fontSize = 16.sp, color = pal.dim), maxLines = 2)
             drawText(r, topLeft = Offset((w - r.size.width) / 2f, (h - r.size.height) / 2f))
             return@Canvas
@@ -98,8 +97,10 @@ fun SpectrumPanel(
             if (x in 0f..w) {
                 val isZero = abs(c) < 0.001f
                 drawLine(if (isZero) pal.dim else pal.line, Offset(x, topPad), Offset(x, h - botPad), 1f)
-                val hz = slice.centerHz * 2.0.pow(c / 1200.0)
-                txt(String.format(PL, "%.${hzDecimals}f", hz), x, 3f, small)
+                if (slice != null) {
+                    val hz = slice.centerHz * 2.0.pow(c / 1200.0)
+                    txt(String.format(PL, "%.${hzDecimals}f", hz), x, 3f, small)
+                }
                 val label = if (isZero) "0" else String.format(PL, "%+d", c.roundToInt())
                 txt(label, x, h - botPad + 3f, small)
             }
@@ -112,6 +113,7 @@ fun SpectrumPanel(
         }
 
         // Krzywa widma.
+        if (slice == null) return@Canvas
         val v = slice.values
         val n = v.size
         val line = Path()
@@ -139,8 +141,6 @@ fun SpectrumPanel(
             drawLine(pal.needle.copy(alpha = amp), Offset(px, topPad), Offset(px, baseY), 2f)
         }
 
-        // Opis: numer alikwotu.
-        txt("alikwot ${slice.partial}", 6f, topPad + 4f, small, center = false)
     }
 }
 

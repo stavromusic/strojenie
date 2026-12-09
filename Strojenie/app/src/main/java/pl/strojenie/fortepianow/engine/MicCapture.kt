@@ -20,10 +20,19 @@ import kotlin.math.min
  * Do pomiarów używamy źródła UNPROCESSED (API 24+), które omija automatyczną regulację
  * wzmocnienia, redukcję szumów i korekcję - te funkcje fałszują amplitudy alikwotów.
  */
+/** Źródło próbek dla analizy: mikrofon albo (w testach) nagrany plik. */
+interface AudioSource {
+    val sampleRate: Int
+    val isWindowFull: Boolean
+    val availableSamples: Int
+    val clipped: Boolean
+    fun latestWindow(length: Int = MicCapture.WINDOW): DoubleArray
+}
+
 class MicCapture(
-    val sampleRate: Int = 44100,
+    override val sampleRate: Int = 44100,
     private val preferredDevice: AudioDeviceInfo? = null   // np. zewnętrzny mikrofon USB
-) {
+) : AudioSource {
     companion object {
         const val WINDOW = 1 shl 16        // 65536 próbek ~ 1,49 s przy 44,1 kHz (pomiar pojedynczej struny)
         const val RING = 1 shl 18          // 262144 próbek ~ 5,9 s (analiza unisonu potrzebuje ok. 4 s)
@@ -37,17 +46,17 @@ class MicCapture(
     @Volatile private var running = false
     @Volatile var peakLevel = 0.0          // 0..1, szczyt z ostatniego bloku
         private set
-    @Volatile var clipped = false          // true, gdy w ostatnim bloku było przesterowanie
+    @Volatile override var clipped = false          // true, gdy w ostatnim bloku było przesterowanie
         private set
 
     private var record: AudioRecord? = null
     private var thread: Thread? = null
 
     /** Czy bufor jest już pełny (można analizować pełne okno). */
-    val isWindowFull: Boolean get() = synchronized(lock) { filled >= WINDOW }
+    override val isWindowFull: Boolean get() = synchronized(lock) { filled >= WINDOW }
 
     /** Liczba próbek zgromadzonych w buforze (maks. RING). */
-    val availableSamples: Int get() = synchronized(lock) { filled }
+    override val availableSamples: Int get() = synchronized(lock) { filled }
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
@@ -112,7 +121,7 @@ class MicCapture(
     }
 
     /** Kopia ostatnich [length] próbek w kolejności czasowej (domyślnie WINDOW). */
-    fun latestWindow(length: Int = WINDOW): DoubleArray = synchronized(lock) {
+    override fun latestWindow(length: Int): DoubleArray = synchronized(lock) {
         val len = length.coerceIn(1, RING)
         val start = Math.floorMod(writePos - len, RING)
         DoubleArray(len) { ring[(start + it) % RING] }
@@ -152,23 +161,32 @@ enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
  * Łączy przechwytywanie, analizę widma i wygładzanie.
  * Wywołuj poll() cyklicznie (np. co 200-300 ms) z wątku roboczego, nie z UI.
  */
-class TuningSession(private val capture: MicCapture) {
+class TuningSession(private val capture: AudioSource) {
     private val smoother = ReadingSmoother(7)
 
     companion object {
         /** Minimalny stosunek najsilniejszego alikwotu do mediany widma, by uznać odczyt za dobry. */
-        const val MIN_SNR = 25.0
+        const val MIN_SNR = 12.0
         private const val ONSET_BLOCK = 1024
         private const val MIN_WINDOW = 8192
+        private const val PRE_WINDOW = 32768
+        private const val ONSET_RATIO = 2.0
+        private const val SURE_SCORE = 1.6
+        private const val STRONG_ONSET = 5.0
+        private const val SURE_MARGIN = 0.5
     }
+
+    /** Okno analizy: [cur] od ostatniego uderzenia, [pre] to dźwięk tuż przed nim (do odjęcia dźwięku wybrzmiewającego). */
+    private class Windows(val cur: DoubleArray, val pre: DoubleArray?, val onset: Boolean, val strength: Double = 0.0)
 
     /**
      * Okno analizy zaczynające się tuż przed ostatnim uderzeniem klawisza. Stałe okno 1,5 s
      * rozcieńczało krótki, szybko gasnący dźwięk (dyszkant) ciszą sprzed uderzenia oraz nowszym
      * szumem; okno od ataku zawiera tylko dźwięk. Gdy dźwięk trwa dłużej niż okno (bas) albo nie
-     * wykryto nowego uderzenia, używane jest pełne okno.
+     * wykryto nowego uderzenia, używane jest pełne okno. Dodatkowo zwracany jest fragment sprzed
+     * uderzenia: odjęcie jego widma wyłania nowo dodaną nutę spośród wciąż wybrzmiewających.
      */
-    private fun analysisWindow(): DoubleArray {
+    private fun analysisWindows(): Windows {
         val full = capture.latestWindow()
         val count = full.size / ONSET_BLOCK
         val rms = DoubleArray(count) { k ->
@@ -178,21 +196,33 @@ class TuningSession(private val capture: MicCapture) {
         }
         var maxRms = 0.0
         for (v in rms) if (v > maxRms) maxRms = v
-        if (maxRms <= 0.0) return full
+        if (maxRms <= 0.0) return Windows(full, null, false)
         var onset = -1
         for (k in count - 1 downTo 3) {
-            if (rms[k] >= 0.25 * maxRms && rms[k] > 3.0 * rms[k - 3]) { onset = k; break }
+            if (rms[k] >= 0.25 * maxRms && rms[k] > ONSET_RATIO * rms[k - 3]) { onset = k; break }
         }
-        if (onset < 0) return full
+        if (onset < 0) return Windows(full, null, false)
         val start = (onset - 1) * ONSET_BLOCK
-        return if (full.size - start < MIN_WINDOW) full.copyOfRange(full.size - MIN_WINDOW, full.size)
+        val cur = if (full.size - start < MIN_WINDOW) full.copyOfRange(full.size - MIN_WINDOW, full.size)
         else full.copyOfRange(start, full.size)
+        val preLen = min(start, PRE_WINDOW)
+        val pre = if (preLen >= 4096) full.copyOfRange(start - preLen, start) else null
+        return Windows(cur, pre, true, rms[onset] / max(rms[onset - 3], 1e-9))
+    }
+
+    /** Widmo nowej nuty: to, co w oknie [cur] doszło ponad dźwięk wybrzmiewający sprzed uderzenia. */
+    private fun addedSpectrum(cur: Spectrum, curLen: Int, pre: Spectrum, preLen: Int): Spectrum {
+        val out = DoubleArray(cur.magnitude.size)
+        val k = curLen.toDouble() / preLen
+        for (i in out.indices) out[i] = max(0.0, cur.magnitude[i] - 1.5 * k * pre.magnitude[i])
+        return Spectrum(cur.sampleRate, out)
     }
 
     // Stan automatycznego rozpoznawania klawisza (z histerezą: zmiana wymaga dwóch zgodnych odczytów).
     private var detected: Int? = null
     private var pending: Int? = null
     private var smoothedMidi = -1
+    var lastDebug: String = ""
 
     /**
      * @param approxF0 częstotliwość, której się spodziewamy (z krzywej strojenia)
@@ -203,7 +233,7 @@ class TuningSession(private val capture: MicCapture) {
         if (capture.clipped) {
             return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
         }
-        val spec = Spectrum.from(analysisWindow(), capture.sampleRate.toDouble())
+        val spec = Spectrum.from(analysisWindows().cur, capture.sampleRate.toDouble())
         // Najpierw wąski zakres (mniej pomyłek); gdy nic nie znajdzie - awaryjnie szeroki (struna
         // odstrojona o więcej niż ok. 20 ct).
         val a = InharmonicityAnalyzer.analyze(spec, approxF0, searchCents = searchCents)
@@ -227,7 +257,9 @@ class TuningSession(private val capture: MicCapture) {
     ): Reading? {
         if (!capture.isWindowFull) return null
         if (capture.clipped) return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
-        val spec = Spectrum.from(analysisWindow(), capture.sampleRate.toDouble())
+        val w = analysisWindows()
+        val spec = Spectrum.from(w.cur, capture.sampleRate.toDouble())
+        val rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
 
         val midi: Int
         if (lockedMidi != null) {
@@ -235,20 +267,38 @@ class TuningSession(private val capture: MicCapture) {
             pending = null
             midi = lockedMidi
         } else {
-            val det = NoteDetector.detect(spec, targetsHz, bs)
-            if (det == null) {
-                detected = null
-                pending = null
-                return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
-            }
             val current = detected
-            if (current == null || det == current || det == pending) {
-                detected = det
-                pending = null
+            // Nowy klawisz rozpoznajemy tylko po uderzeniu. Bez nowego uderzenia (dźwięk wybrzmiewa,
+            // w tle brum, rezonans strun) zostaje poprzednio rozpoznany klawisz: nic nie "przeskakuje".
+            if (!w.onset && current != null) {
+                midi = current
+            } else if (!w.onset) {
+                return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
             } else {
-                pending = det       // nowy klawisz musi się potwierdzić w kolejnym odczycie
+                var det: NoteDetector.Detection? = null
+                lastDebug = "onset len=${w.cur.size} pre=${w.pre?.size} str=${w.strength}"
+                if (w.pre != null) {
+                    val pre = Spectrum.from(w.pre, capture.sampleRate.toDouble())
+                    det = NoteDetector.detect(addedSpectrum(spec, w.cur.size, pre, w.pre.size), targetsHz, bs, rawMedian)
+                }
+                // Bez wyraźnego nowego dźwięku (samo wybrzmiewanie, stuk) nie zgadujemy z całego widma.
+                if (det == null && (w.pre == null || w.strength >= STRONG_ONSET)) {
+                    det = NoteDetector.detect(spec, targetsHz, bs, rawMedian)
+                }
+                lastDebug += " det=${det?.midi}/${det?.score}"
+                if (det == null) return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
+                // Pewne rozpoznanie (wysoki wynik albo wyraźna przewaga) przyjmujemy od razu: dyszkant
+                // gaśnie w ułamku sekundy i nie doczekałby drugiego potwierdzenia.
+                val sure = det.score >= SURE_SCORE || det.margin >= SURE_MARGIN
+                if (current == null || det.midi == current || det.midi == pending || sure) {
+                    detected = det.midi
+                    pending = null
+                    midi = det.midi
+                } else {
+                    pending = det.midi       // nowy klawisz musi się potwierdzić w kolejnym odczycie
+                    return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current)
+                }
             }
-            midi = detected ?: det
         }
 
         if (midi != smoothedMidi) {
@@ -260,12 +310,13 @@ class TuningSession(private val capture: MicCapture) {
         val a = InharmonicityAnalyzer.analyze(spec, target, searchCents = searchCents, priorB = priorB)
             ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
             ?: return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi)
-        if (a.snr < MIN_SNR) {
-            return Reading(a.f0, 0.0, a.inharmonicityB, a.snr, false, Quality.WEAK_SIGNAL, midi = midi)
+        val snr = a.partials.maxOf { it.amplitude } / rawMedian
+        if (snr < MIN_SNR) {
+            return Reading(a.f0, 0.0, a.inharmonicityB, snr, false, Quality.WEAK_SIGNAL, midi = midi)
         }
         val cents = smoother.add(Pitch.cents(a.f0, target))
         return Reading(
-            a.f0, cents, a.inharmonicityB, a.snr, false, Quality.GOOD, a.residualCents,
+            a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
             midi, buildSlice(spec, a, target)
         )
     }
