@@ -188,7 +188,7 @@ fun StrobeView(
             val x = cx + sc.frac(shown) * half
             val nx = floor(x) + 0.5f
             val nw = (2.dp.toPx()).roundToInt().coerceAtLeast(2).toFloat()
-            val color = if (isStale) pal.needle.copy(alpha = 0.45f) else pal.needle
+            val color = if (isStale) Color(0xFFFF0000).copy(alpha = 0.45f) else Color(0xFFFF0000)
             drawLine(color, Offset(nx, one), Offset(nx, h - one), nw)
         }
     }

@@ -138,7 +138,7 @@ fun SpectrumPanel(
         // Pik.
         val px = floor(xOf(slice.peakCents.toFloat())) + 0.5f
         if (px in 0f..w) {
-            drawLine(pal.needle.copy(alpha = amp), Offset(px, topPad), Offset(px, baseY), 2f)
+            drawLine(Color(0xFFFF0000).copy(alpha = amp), Offset(px, topPad), Offset(px, baseY), 2f)
         }
 
     }

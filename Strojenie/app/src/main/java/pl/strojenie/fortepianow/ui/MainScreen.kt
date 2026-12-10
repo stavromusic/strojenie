@@ -155,9 +155,10 @@ fun MainScreen(vm: TunerViewModel) {
                     modifier = Modifier.fillMaxWidth().height(if (landscape) 62.dp else 84.dp)
                 )
                 Box(Modifier.fillMaxWidth().height(if (landscape) 4.dp else 28.dp), contentAlignment = Alignment.Center) {
-                    if (!landscape && good) {
+                    // Częstotliwość docelowa wybranej nuty (przy zmierzonej wartości widać ją w nagłówku).
+                    if (!landscape && shownMidi != 0) {
                         Text(
-                            String.format(PL, "%.2f Hz", r!!.f0), color = pal.text, fontSize = 17.sp,
+                            String.format(PL, "%.2f Hz", targetHz), color = pal.text, fontSize = 17.sp,
                             textAlign = TextAlign.Center
                         )
                     }
