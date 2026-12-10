@@ -149,8 +149,8 @@ fun KeyboardView(
         val gap = max(1f, (dens * 0.75f).roundToInt().toFloat())
         drawRect(pal.keyGap)
 
-        val whiteTop = if (pal.dark) Color(0xFFEDEDEF) else Color(0xFFFFFFFF)
-        val whiteBot = if (pal.dark) Color(0xFFC9CACE) else Color(0xFFDADBDF)
+        val whiteTop = if (pal.dark) Color(0xFFD9DAD8) else Color(0xFFFFFFFF)
+        val whiteBot = if (pal.dark) Color(0xFFB4B6B5) else Color(0xFFDADBDF)
         val accTop = pal.accent
         val accBot = pal.accent.copy(alpha = 1f).let { Color(it.red * 0.72f, it.green * 0.72f, it.blue * 0.72f, 1f) }
         val r = max(2f, w * 0.08f).coerceAtMost(6f * dens)

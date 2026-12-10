@@ -249,7 +249,7 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
 
                 // Zaznaczony klawisz.
                 val sx = floor(xOf(sel)) + 0.5f
-                drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
+                drawLine(pal.red, Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
 
                 // Zmierzone punkty; odstające mają bursztynową obwódkę.
                 for ((m, b) in measured) {
@@ -304,7 +304,7 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
                 }
                 drawPath(path, pal.needle, style = Stroke(width = 2.dp.toPx()))
                 val sx = floor(xOf(sel)) + 0.5f
-                drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
+                drawLine(pal.red, Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
                 drawCircle(pal.text, 4.dp.toPx(), Offset(xOf(sel), yOf(tuning.stretchCents(sel))))
             }
         }

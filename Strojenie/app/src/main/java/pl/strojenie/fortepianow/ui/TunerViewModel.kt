@@ -33,6 +33,7 @@ data class TunerState(
     val tone: Boolean = false,          // gra dźwięk wzorcowy
     val a4: Double = 440.0,
     val theme: ThemeMode = ThemeMode.AUTO,
+    val skin: Skin = Skin.TURKUS,
     val listening: Boolean = false,
     val micDenied: Boolean = false,
     val measuredB: Map<Int, Double> = emptyMap(),   // zmierzone B klawiszy (MIDI -> B)
@@ -50,6 +51,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(
         TunerState(
             a4 = prefs.getFloat("a4", 440f).toDouble().coerceIn(415.0, 466.0),
+            skin = runCatching { Skin.valueOf(prefs.getString("skorka", "TURKUS") ?: "TURKUS") }.getOrDefault(Skin.TURKUS),
             theme = runCatching { ThemeMode.valueOf(prefs.getString("motyw", "AUTO") ?: "AUTO") }
                 .getOrDefault(ThemeMode.AUTO),
             measuredB = MapCodec.decode(prefs.getString("pomiary_B", "") ?: ""),
@@ -135,6 +137,28 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var capture: MicCapture? = null
     private var session: TuningSession? = null
+    private var clockCorrection: Double = prefs.getFloat("kalibracja", 1f).toDouble().takeIf { it in 0.99..1.01 } ?: 1.0
+
+    /**
+     * Kalibracja zegara mikrofonu: gdy gra czysty wzorzec 440 Hz (np. kamerton lub inne urządzenie),
+     * ostatni dobry odczyt służy do wyliczenia poprawki, tak by wzorzec pokazywał 440,00 Hz.
+     */
+    fun calibrate440() {
+        val r = lastGood ?: return
+        if (r.f0 <= 0.0 || kotlin.math.abs(r.f0 / 440.0 - 1.0) > 0.01) return
+        val next = (clockCorrection * 440.0 / r.f0).coerceIn(0.99, 1.01)
+        clockCorrection = next
+        prefs.edit().putFloat("kalibracja", next.toFloat()).apply()
+        session?.clockCorrection = next
+        lastGood = null
+    }
+
+    fun resetCalibration() {
+        clockCorrection = 1.0
+        prefs.edit().remove("kalibracja").apply()
+        session?.clockCorrection = 1.0
+        lastGood = null
+    }
     private var job: Job? = null
     private var tone: ToneGenerator? = null
 
@@ -145,6 +169,11 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /* ---------- Ustawienia ---------- */
+
+    fun setSkin(skin: Skin) {
+        prefs.edit().putString("skorka", skin.name).apply()
+        _state.update { it.copy(skin = skin) }
+    }
 
     fun setTheme(mode: ThemeMode) {
         prefs.edit().putString("motyw", mode.name).apply()
@@ -209,7 +238,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         val cap = MicCapture()
         if (!cap.start()) return
         capture = cap
-        session = TuningSession(cap).also { it.reset() }
+        session = TuningSession(cap).also { it.clockCorrection = clockCorrection; it.reset() }
         _state.update { it.copy(listening = true, micDenied = false) }
 
         job = viewModelScope.launch(Dispatchers.Default) {

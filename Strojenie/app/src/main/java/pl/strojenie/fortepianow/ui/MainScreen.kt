@@ -9,6 +9,9 @@ import android.hardware.SensorManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,7 +94,7 @@ fun MainScreen(vm: TunerViewModel) {
         ThemeMode.DAY -> false
         ThemeMode.AUTO -> lightNight ?: systemDark
     }
-    val pal = if (dark) NightPalette else DayPalette
+    val pal = paletteFor(st.skin, dark)
 
     val view = LocalView.current
     SideEffect {
@@ -117,7 +120,7 @@ fun MainScreen(vm: TunerViewModel) {
             val shownMidi = st.lockedMidi ?: st.midi
             val targetHz = if (shownMidi != 0) vm.targetFor(shownMidi) else 0.0
             val cents: Double? = if (good) r!!.cents else null
-            val hzShown: Double = if (good) r!!.f0 else targetHz
+            val hzShown: Double = if (good) targetHz * Math.pow(2.0, r!!.cents / 1200.0) else targetHz
             val stale = good && r!!.stale
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
@@ -240,15 +243,36 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
     val pal = LocalPalette.current
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxWidth(0.94f).background(pal.bar, RoundedCornerShape(20.dp)).padding(20.dp),
+            Modifier.fillMaxWidth(0.94f).background(pal.bar, RoundedCornerShape(20.dp))
+                .verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Wygląd", color = pal.dim, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (m in ThemeMode.values()) Chip(m.label, st.theme == m) { vm.setTheme(m) }
             }
+            // Cztery skórki kolorystyczne: kółka w kolorze akcentu danej skórki.
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (sk in Skin.values()) {
+                    val c = paletteFor(sk, pal.dark)
+                    Box(
+                        Modifier.size(40.dp)
+                            .clickable { vm.setSkin(sk) }
+                            .background(c.bg, CircleShape)
+                            .border(if (st.skin == sk) 3.dp else 1.dp, if (st.skin == sk) pal.text else pal.line, CircleShape)
+                            .padding(7.dp)
+                            .background(c.accent, CircleShape)
+                    )
+                }
+            }
             Text("Strój A4", color = pal.dim, fontSize = 14.sp)
             // Suwak częstotliwości A4 z krokiem 0,01 Hz i podgląd wartości w ramce pod nim.
+            Box(
+                Modifier.fillMaxWidth().height(52.dp).border(1.5.dp, pal.line, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(String.format(PL, "%.2f Hz", st.a4), color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            }
             Slider(
                 value = st.a4.toFloat().coerceIn(415f, 466f),
                 onValueChange = { vm.setA4(Math.round(it * 100.0) / 100.0) },
@@ -258,12 +282,6 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
-            Box(
-                Modifier.fillMaxWidth().height(52.dp).border(1.5.dp, pal.line, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(String.format(PL, "%.2f Hz", st.a4), color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Chip("−1", false) { vm.setA4(st.a4 - 1.0) }
                 Chip("−0,1", false) { vm.setA4(st.a4 - 0.1) }
@@ -274,6 +292,10 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 Chip("440", st.a4 == 440.0) { vm.setA4(440.0) }
                 Chip("442", st.a4 == 442.0) { vm.setA4(442.0) }
                 Chip("415", st.a4 == 415.0) { vm.setA4(415.0) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Kalibruj 440 Hz", false) { vm.calibrate440() }
+                Chip("Zeruj kalibrację", false) { vm.resetCalibration() }
             }
             Chip("Wyczyść pomiary B", false) { vm.clearB() }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }

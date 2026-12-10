@@ -124,8 +124,9 @@ fun SpectrumPanel(
         }
 
         // Stała czerwona kreska: częstotliwość docelowa.
-        val cx = floor(xOf(0f)) + 0.5f
-        val centerLine = { drawLine(Color(0xFFFF0000), Offset(cx, topPad), Offset(cx, h - botPad), 2f) }
+        // Szerokość 2 px na współrzędnej całkowitej obejmuje dokładnie dwie kolumny pikseli (bez rozmycia).
+        val cx = floor(xOf(0f)) + 1f
+        val centerLine = { drawLine(pal.red, Offset(cx, topPad), Offset(cx, h - botPad), 2f) }
 
         // Krzywa widma.
         if (slice == null) { if (cx in 0f..w) centerLine(); return@Canvas }
@@ -139,7 +140,7 @@ fun SpectrumPanel(
             val cc = -slice.halfRangeCents.toFloat() + 2f * slice.halfRangeCents.toFloat() * i / (n - 1)
             val x = xOf(cc)
             if (x < -4f || x > w + 4f) continue
-            val y = baseY - v[i] * plotH
+            val y = baseY - (v[i] * v[i] * v[i]) * plotH   // sześcian zwęża pik, by był jedną ostrą kreską
             if (!started) { line.moveTo(x, y); started = true }
             else { line.lineTo(x, y) }
         }

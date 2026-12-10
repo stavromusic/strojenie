@@ -135,8 +135,8 @@ fun StrobeView(
             val period = w / 4f
             val ph = phase - floor(phase)
             val bandW = period * 0.5f
-            val alpha = if (isStale) 0.5f else 0.95f
-            val band = pal.accent.copy(alpha = alpha)
+            val alpha = if (isStale) 0.45f else if (pal.dark) 0.85f else 0.9f
+            val band = pal.strobe.copy(alpha = alpha)
             for (k in -4..4) {
                 val bx = cx + (ph + k) * period
                 if (bx + bandW < 0f || bx - bandW > w) continue
@@ -197,7 +197,7 @@ fun StrobeView(
             val x = (cx + sc.frac(shown) * half).coerceIn(2f, w - 2f)
             val nx = floor(x) + 0.5f
             val nw = (2.dp.toPx()).roundToInt().coerceAtLeast(2).toFloat()
-            val color = if (isStale) Color(0xFFFF0000).copy(alpha = 0.45f) else Color(0xFFFF0000)
+            val color = if (isStale) pal.red.copy(alpha = 0.45f) else pal.red
             drawLine(color, Offset(nx, one), Offset(nx, h - one), nw)
         }
     }

@@ -165,6 +165,10 @@ enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
 class TuningSession(private val capture: AudioSource) {
     private val smoother = ReadingSmoother(7)
 
+    /** Poprawka zegara próbkowania mikrofonu (kalibracja do wzorca 440 Hz); 1.0 = brak poprawki. */
+    @Volatile var clockCorrection: Double = 1.0
+    private fun rate(): Double = capture.sampleRate * clockCorrection
+
     companion object {
         /** Minimalny stosunek najsilniejszego alikwotu do mediany widma, by uznać odczyt za dobry. */
         const val MIN_SNR = 12.0
@@ -234,7 +238,7 @@ class TuningSession(private val capture: AudioSource) {
         if (capture.clipped) {
             return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
         }
-        val spec = Spectrum.from(analysisWindows().cur, capture.sampleRate.toDouble())
+        val spec = Spectrum.from(analysisWindows().cur, rate())
         // Najpierw wąski zakres (mniej pomyłek); gdy nic nie znajdzie - awaryjnie szeroki (struna
         // odstrojona o więcej niż ok. 20 ct).
         val a = InharmonicityAnalyzer.analyze(spec, approxF0, searchCents = searchCents)
@@ -259,7 +263,7 @@ class TuningSession(private val capture: AudioSource) {
         if (!capture.isWindowFull) return null
         if (capture.clipped) return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
         val w = analysisWindows()
-        val spec = Spectrum.from(w.cur, capture.sampleRate.toDouble())
+        val spec = Spectrum.from(w.cur, rate())
         val rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
 
         val midi: Int
@@ -282,7 +286,7 @@ class TuningSession(private val capture: AudioSource) {
                 var det: NoteDetector.Detection? = null
                 lastDebug = "onset len=${w.cur.size} pre=${w.pre?.size} str=${w.strength}"
                 if (w.pre != null) {
-                    val pre = Spectrum.from(w.pre, capture.sampleRate.toDouble())
+                    val pre = Spectrum.from(w.pre, rate())
                     det = NoteDetector.detect(addedSpectrum(spec, w.cur.size, pre, w.pre.size), targetsHz, bs, rawMedian)
                 }
                 // Bez wyraźnego nowego dźwięku (samo wybrzmiewanie, stuk) nie zgadujemy z całego widma.
@@ -363,7 +367,7 @@ class TuningSession(private val capture: AudioSource) {
         if (capture.availableSamples < need) return null
         if (capture.clipped) return UnisonOutcome(UnisonStatus.CLIPPING)
         val samples = capture.latestWindow(need)
-        return UnisonAnalyzer.analyze(samples, capture.sampleRate.toDouble(), centerHz)
+        return UnisonAnalyzer.analyze(samples, rate(), centerHz)
     }
 
     /** Wywołaj po przejściu na inną strunę/klawisz. */
