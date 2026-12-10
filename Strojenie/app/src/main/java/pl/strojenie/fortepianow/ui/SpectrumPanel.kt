@@ -30,9 +30,13 @@ import pl.strojenie.fortepianow.engine.SpectrumSlice
 
 private val PL = Locale("pl", "PL")
 
+/** Domyślny i największy widoczny zakres: ±260 ct wokół częstotliwości docelowej. */
+private const val FULL = 260f
+
 /**
  * Widmo wokół mierzonego alikwotu: oś pozioma w centach (dół) i w Hz (góra). Szczypanie zbliża,
- * przeciągnięcie przesuwa, podwójne dotknięcie przywraca ±100 ct. Kreska bursztynowa to pik.
+ * przeciągnięcie przesuwa, podwójne dotknięcie przywraca ±260 ct. Czerwona kreska pośrodku jest
+ * stała i oznacza częstotliwość docelową; widmo przesuwa się względem niej wraz z wysokością dźwięku.
  */
 @Composable
 fun SpectrumPanel(
@@ -43,7 +47,7 @@ fun SpectrumPanel(
 ) {
     val pal = LocalPalette.current
     val measurer = rememberTextMeasurer()
-    var half by remember { mutableFloatStateOf(100f) }     // połowa widocznego zakresu, ct
+    var half by remember { mutableFloatStateOf(FULL) }     // połowa widocznego zakresu, ct
     var mid by remember { mutableFloatStateOf(0f) }        // środek widocznego zakresu, ct
 
     Canvas(
@@ -52,16 +56,16 @@ fun SpectrumPanel(
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val w = size.width.toFloat()
-                    val newHalf = (half / zoom).coerceIn(4f, 100f)
+                    val newHalf = (half / zoom).coerceIn(4f, FULL)
                     // Punkt pod palcami zostaje w miejscu.
                     val cAtFinger = mid + (centroid.x / w - 0.5f) * 2f * half
                     mid = cAtFinger - (centroid.x / w - 0.5f) * 2f * newHalf - pan.x / w * 2f * newHalf
                     half = newHalf
-                    mid = mid.coerceIn(-100f + half, 100f - half)
+                    mid = mid.coerceIn(-FULL + half, FULL - half)
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { half = 100f; mid = 0f })
+                detectTapGestures(onDoubleTap = { half = FULL; mid = 0f })
             }
     ) {
         val w = size.width
@@ -91,7 +95,8 @@ fun SpectrumPanel(
         var step = steps.last()
         for (s in steps) if (range / s <= 8f) { step = s; break }
         var c = (floor((mid - half) / step) * step)
-        val hzDecimals = if (half <= 12f) 2 else if (half <= 40f) 1 else 0
+        val hzStep = (slice?.centerHz ?: 440.0) * Math.log(2.0) / 1200.0 * step
+        val hzDecimals = if (hzStep >= 1.0) 0 else if (hzStep >= 0.1) 1 else 2
         while (c <= mid + half + 0.001f) {
             val x = floor(xOf(c)) + 0.5f
             if (x in 0f..w) {
@@ -112,12 +117,21 @@ fun SpectrumPanel(
             drawLine(pal.line.copy(alpha = 0.5f), Offset(0f, y), Offset(w, y), 1f)
         }
 
+        // Zielone linie: ±100 ct (sąsiednie półtony).
+        for (g in floatArrayOf(-100f, 100f)) {
+            val gx = floor(xOf(g)) + 0.5f
+            if (gx in 0f..w) drawLine(Color(0xFF7CC66A), Offset(gx, topPad), Offset(gx, h - botPad), 1f)
+        }
+
+        // Stała czerwona kreska: częstotliwość docelowa.
+        val cx = floor(xOf(0f)) + 0.5f
+        val centerLine = { drawLine(Color(0xFFFF0000), Offset(cx, topPad), Offset(cx, h - botPad), 2f) }
+
         // Krzywa widma.
-        if (slice == null) return@Canvas
+        if (slice == null) { if (cx in 0f..w) centerLine(); return@Canvas }
         val v = slice.values
         val n = v.size
         val line = Path()
-        val fill = Path()
         var started = false
         val amp = if (stale) 0.5f else 1f
         val baseY = h - botPad
@@ -126,21 +140,13 @@ fun SpectrumPanel(
             val x = xOf(cc)
             if (x < -4f || x > w + 4f) continue
             val y = baseY - v[i] * plotH
-            if (!started) { line.moveTo(x, y); fill.moveTo(x, baseY); fill.lineTo(x, y); started = true }
-            else { line.lineTo(x, y); fill.lineTo(x, y) }
+            if (!started) { line.moveTo(x, y); started = true }
+            else { line.lineTo(x, y) }
         }
         if (started) {
-            fill.lineTo(w, baseY); fill.close()
-            drawPath(fill, pal.accent.copy(alpha = 0.22f * amp))
-            drawPath(line, pal.accent.copy(alpha = amp), style = Stroke(width = 2f))
+            drawPath(line, pal.text.copy(alpha = amp), style = Stroke(width = 1.5f))
         }
-
-        // Pik.
-        val px = floor(xOf(slice.peakCents.toFloat())) + 0.5f
-        if (px in 0f..w) {
-            drawLine(Color(0xFFFF0000).copy(alpha = amp), Offset(px, topPad), Offset(px, baseY), 2f)
-        }
-
+        if (cx in 0f..w) centerLine()
     }
 }
 

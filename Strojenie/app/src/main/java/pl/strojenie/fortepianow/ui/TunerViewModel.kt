@@ -37,8 +37,8 @@ data class TunerState(
     val micDenied: Boolean = false,
     val measuredB: Map<Int, Double> = emptyMap(),   // zmierzone B klawiszy (MIDI -> B)
     val appliedB: Map<Int, Double> = emptyMap(),    // pomiary B zastosowane w silniku (po "Zastosuj")
-    val octaveRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 2),         // zgrywanie oktaw wg rejestrów (q:2q)
-    val appliedRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 2),
+    val octaveRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 1),         // zgrywanie oktaw wg rejestrów (q:2q)
+    val appliedRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 1),
     val octaveAuto: Boolean = true,                  // automatyczny dobór q (8:4, 10:5 w basie niskich pianin)
     val appliedAuto: Boolean = true,
 )
@@ -55,11 +55,11 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             measuredB = MapCodec.decode(prefs.getString("pomiary_B", "") ?: ""),
             appliedB = MapCodec.decode(prefs.getString("zastosowane_B", "") ?: ""),
             octaveRule = OctaveRuleSettings.parse(prefs.getString("zasada_oktaw", "") ?: "")
-                .takeIf { prefs.contains("zasada_oktaw") } ?: OctaveRuleSettings(3, 2, 2, 2),
+                .takeIf { prefs.contains("zasada_oktaw") } ?: OctaveRuleSettings(3, 2, 2, 1),
             octaveAuto = prefs.getBoolean("oktawy_auto", true),
             appliedAuto = prefs.getBoolean("zastosowane_auto", true),
             appliedRule = OctaveRuleSettings.parse(prefs.getString("zastosowana_zasada", "") ?: "")
-                .takeIf { prefs.contains("zastosowana_zasada") } ?: OctaveRuleSettings(3, 2, 2, 2)
+                .takeIf { prefs.contains("zastosowana_zasada") } ?: OctaveRuleSettings(3, 2, 2, 1)
         )
     )
     val state: StateFlow<TunerState> = _state
@@ -72,14 +72,14 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     // Silnik używa krzywej B dopiero po naciśnięciu "Zastosuj"; wcześniej model ogólny.
     init { rebuildPriors(_state.value.appliedB); rebuildTargets(_state.value.a4) }
 
-    /** Zmiana zgrania oktaw w rejestrze (0 = bas ... 3 = góra): q = 1..6, czyli 2:1 ... 12:6. */
+    /** Zmiana zgrania oktaw w rejestrze (0 = bas ... 3 = góra): q = 0..6: 4:1 (podwójna oktawa), 2:1 ... 12:6. */
     fun setOctaveAuto(on: Boolean) {
         prefs.edit().putBoolean("oktawy_auto", on).apply()
         _state.update { it.copy(octaveAuto = on) }
     }
 
     fun setOctaveQ(region: Int, q: Int) {
-        val rule = _state.value.octaveRule.withRegion(region, q.coerceIn(1, 6))
+        val rule = _state.value.octaveRule.withRegion(region, q.coerceIn(0, 6))
         prefs.edit().putString("zasada_oktaw", rule.encode()).apply()
         _state.update { it.copy(octaveRule = rule) }
     }
@@ -152,7 +152,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setA4(value: Double) {
-        val v = (Math.round(value * 10.0) / 10.0).coerceIn(415.0, 466.0)
+        val v = (Math.round(value * 100.0) / 100.0).coerceIn(415.0, 466.0)
         prefs.edit().putFloat("a4", v.toFloat()).apply()
         rebuildTargets(v)
         lastGood = null

@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -47,6 +49,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import pl.strojenie.fortepianow.engine.BCurve
 import pl.strojenie.fortepianow.engine.BOutlierDetector
+import pl.strojenie.fortepianow.engine.OctaveRuleSettings
 import pl.strojenie.fortepianow.engine.PartialOffsets
 import pl.strojenie.fortepianow.engine.TuningCurve
 
@@ -124,105 +127,186 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
             }
         }
 
-        // ----- Wykres -----
+        // ----- Wykresy: wspólne okno poziome (klawisze), osobne okna pionowe; powiększanie i przesuwanie palcami -----
         val measurer = rememberTextMeasurer()
-        Canvas(
-            Modifier.weight(1f).fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures { p ->
-                        val padL = 44.dp.toPx(); val padR = 10.dp.toPx()
+        val fullLo = FIRST_KEY - 1f; val fullHi = LAST_KEY + 1f
+        var xLo by remember { mutableStateOf(fullLo) }
+        var xHi by remember { mutableStateOf(fullHi) }
+
+        // Okna pionowe dopasowują się same do danych, dopóki użytkownik ich nie zmieni.
+        val autoB = remember(measured, curve) {
+            var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
+            for (m in FIRST_KEY..LAST_KEY) { val v = log10(curve.b(m).coerceAtLeast(1e-9)); lo = minOf(lo, v); hi = maxOf(hi, v) }
+            for ((m, b) in measured) if (m in FIRST_KEY..LAST_KEY && b > 0) { val v = log10(b); lo = minOf(lo, v); hi = maxOf(hi, v) }
+            val pad = maxOf(0.12, (hi - lo) * 0.08)
+            (lo - pad) to (hi + pad)
+        }
+        val autoS = remember(tuning) {
+            var lo = 0.0; var hi = 0.0
+            for (m in FIRST_KEY..LAST_KEY) { val v = tuning.stretchCents(m); lo = minOf(lo, v); hi = maxOf(hi, v) }
+            val pad = maxOf(3.0, (hi - lo) * 0.08)
+            (lo - pad) to (hi + pad)
+        }
+        var winB by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+        var winS by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+        val bLo = (winB ?: autoB).first; val bHi = (winB ?: autoB).second
+        val sLo = (winS ?: autoS).first; val sHi = (winS ?: autoS).second
+
+        // Wspólna obsługa gestów: dotknięcie wybiera klawisz, podwójne dotknięcie przywraca widok,
+        // dwa palce powiększają i przesuwają (poziomo wspólnie dla obu wykresów, pionowo osobno).
+        fun Modifier.chartGestures(isB: Boolean): Modifier = this
+            .pointerInput(isB, autoB, autoS) {
+                detectTapGestures(
+                    onDoubleTap = { xLo = fullLo; xHi = fullHi; winB = null; winS = null },
+                    onTap = { p ->
+                        val padL = 48.dp.toPx(); val padR = 16.dp.toPx()
                         val plotW = size.width - padL - padR
-                        val m = FIRST_KEY + ((p.x - padL) / plotW * (LAST_KEY - FIRST_KEY)).roundToInt()
+                        val m = (xLo + (p.x - padL) / plotW * (xHi - xLo)).roundToInt()
                         sel = m.coerceIn(FIRST_KEY, LAST_KEY)
                     }
+                )
+            }
+            .pointerInput(isB, autoB, autoS) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val padL = 48.dp.toPx(); val padR = 16.dp.toPx(); val padT = 10.dp.toPx(); val padB = 24.dp.toPx()
+                    val plotW = size.width - padL - padR
+                    val plotH = size.height - padT - padB
+                    // poziomo
+                    val w = xHi - xLo
+                    val fx = ((centroid.x - padL) / plotW).coerceIn(0f, 1f)
+                    val vx = xLo + fx * w
+                    val nw = (w / zoom).coerceIn(6f, fullHi - fullLo)
+                    var nLo = vx - fx * nw - pan.x / plotW * nw
+                    nLo = nLo.coerceIn(fullLo, fullHi - nw)
+                    xLo = nLo; xHi = nLo + nw
+                    // pionowo
+                    val cur = if (isB) (winB ?: autoB) else (winS ?: autoS)
+                    val auto = if (isB) autoB else autoS
+                    val r = cur.second - cur.first
+                    val fy = ((centroid.y - padT) / plotH).coerceIn(0f, 1f).toDouble()
+                    val vy = cur.second - fy * r
+                    val minR = if (isB) 0.15 else 3.0
+                    val maxR = (auto.second - auto.first) * 3.0
+                    val nr = (r / zoom).coerceIn(minR, maxR)
+                    val nHi = vy + fy * nr + pan.y / plotH * nr
+                    val nWin = (nHi - nr) to nHi
+                    if (isB) winB = nWin else winS = nWin
                 }
-        ) {
+            }
+
+        val dpB = 48f
+        Canvas(Modifier.weight(1f).fillMaxWidth().chartGestures(true)) {
             drawRect(pal.panel)
-            val padL = 44.dp.toPx(); val padR = 10.dp.toPx(); val padT = 10.dp.toPx(); val padB = 24.dp.toPx()
+            val padL = dpB.dp.toPx(); val padR = 16.dp.toPx(); val padT = 10.dp.toPx(); val padB = 24.dp.toPx()
             val plotW = size.width - padL - padR
             val plotH = size.height - padT - padB
-            val yMinLog = -4.5; val yMaxLog = -1.5
-            fun xOf(m: Int) = padL + (m - FIRST_KEY).toFloat() / (LAST_KEY - FIRST_KEY) * plotW
-            fun yOf(b: Double) = padT + ((yMaxLog - log10(b.coerceIn(1e-9, 1.0))) / (yMaxLog - yMinLog)).toFloat()
-                .coerceIn(-0.05f, 1.05f) * plotH
+            val xSpan = xHi - xLo
+            fun xOf(m: Int) = padL + (m - xLo) / xSpan * plotW
+            fun yOf(b: Double) = padT + ((bHi - log10(b.coerceIn(1e-9, 1.0))) / (bHi - bLo)).toFloat()
+                .coerceIn(-3f, 4f) * plotH
             val small = TextStyle(fontSize = 12.sp, color = pal.dim)
 
-            // Siatka pozioma: dekady B. Pionowa: kolejne C.
-            for (e in -4..-2) {
-                val y = yOf(10.0.pow(e))
-                drawLine(pal.line, Offset(padL, y), Offset(padL + plotW, y), 1f)
-                val r = measurer.measure("10" + "⁻" + "⁴³²"[e + 4], small)
-                drawText(r, topLeft = Offset(padL - r.size.width - 6.dp.toPx(), y - r.size.height / 2f))
+            // Siatka pozioma: 1, 2, 5 razy 10^e (przy małym zakresie gęściej).
+            val wide = (bHi - bLo) > 2.2
+            for (e in floor(bLo).toInt() - 1..floor(bHi).toInt() + 1) {
+                for (mant in intArrayOf(1, 2, 5)) {
+                    if (wide && mant != 1) continue
+                    val v = mant * 10.0.pow(e)
+                    val lv = log10(v)
+                    if (lv < bLo || lv > bHi) continue
+                    val y = yOf(v)
+                    drawLine(pal.line, Offset(padL, y), Offset(padL + plotW, y), 1f)
+                    val sup = e.toString().map {
+                        when (it) { '-' -> '⁻'; '0' -> '⁰'; '1' -> '¹'; '2' -> '²'; '3' -> '³'; '4' -> '⁴'; else -> it }
+                    }.joinToString("")
+                    val r = measurer.measure((if (mant == 1) "" else "$mant·") + "10" + sup, small)
+                    drawText(r, topLeft = Offset(padL - r.size.width - 4.dp.toPx(), y - r.size.height / 2f))
+                }
             }
-            for (m in 24..108 step 12) {
-                val x = floor(xOf(m)) + 0.5f
-                drawLine(pal.line, Offset(x, padT), Offset(x, padT + plotH), 1f)
-                val r = measurer.measure("C" + (m / 12 - 1), small)
-                drawText(r, topLeft = Offset(x - r.size.width / 2f, padT + plotH + 4.dp.toPx()))
-            }
-
-            // Krzywa: dopasowana (turkus) albo model awaryjny (przygaszona).
-            val path = Path()
+            // Siatka pionowa i opisy: gęstość zależy od powiększenia.
+            val step = when { xSpan > 40f -> 12; xSpan > 20f -> 6; xSpan > 10f -> 3; else -> 1 }
             for (m in FIRST_KEY..LAST_KEY) {
-                val x = xOf(m); val y = yOf(curve.b(m))
-                if (m == FIRST_KEY) path.moveTo(x, y) else path.lineTo(x, y)
+                if (m < xLo - 1 || m > xHi + 1) continue
+                val isC = m % 12 == 0
+                if (!isC && (m - 24) % step != 0) continue
+                val x = floor(xOf(m)) + 0.5f
+                if (x < padL || x > padL + plotW) continue
+                drawLine(pal.line, Offset(x, padT), Offset(x, padT + plotH), 1f)
+                val r = measurer.measure(noteLabel(m), small)
+                val tx = (x - r.size.width / 2f).coerceIn(0f, size.width - r.size.width)
+                drawText(r, topLeft = Offset(tx, padT + plotH + 4.dp.toPx()))
             }
-            drawPath(path, if (curve.fitted) pal.accent.copy(alpha = 0.85f) else pal.dim.copy(alpha = 0.6f),
-                style = Stroke(width = 2.dp.toPx()))
 
-            // Zaznaczony klawisz.
-            val sx = floor(xOf(sel)) + 0.5f
-            drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
+            clipRect(padL, padT, padL + plotW, padT + plotH) {
+                // Krzywa: dopasowana (turkus) albo model awaryjny (przygaszona).
+                val path = Path()
+                for (m in FIRST_KEY..LAST_KEY) {
+                    val x = xOf(m); val y = yOf(curve.b(m))
+                    if (m == FIRST_KEY) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, if (curve.fitted) pal.accent.copy(alpha = 0.85f) else pal.dim.copy(alpha = 0.6f),
+                    style = Stroke(width = 2.dp.toPx()))
 
-            // Zmierzone punkty; odstające mają bursztynową obwódkę.
-            for ((m, b) in measured) {
-                if (m !in FIRST_KEY..LAST_KEY) continue
-                val c = Offset(xOf(m), yOf(b))
-                drawCircle(pal.text, 4.dp.toPx(), c)
-                drawCircle(pal.accent, 2.6.dp.toPx(), c)
-                if (m in outliers) drawCircle(pal.needle, 7.dp.toPx(), c, style = Stroke(width = 2f))
+                // Zaznaczony klawisz.
+                val sx = floor(xOf(sel)) + 0.5f
+                drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
+
+                // Zmierzone punkty; odstające mają bursztynową obwódkę.
+                for ((m, b) in measured) {
+                    if (m !in FIRST_KEY..LAST_KEY) continue
+                    val c = Offset(xOf(m), yOf(b))
+                    drawCircle(pal.text, 4.dp.toPx(), c)
+                    drawCircle(pal.accent, 2.6.dp.toPx(), c)
+                    if (m in outliers) drawCircle(pal.needle, 7.dp.toPx(), c, style = Stroke(width = 2f))
+                }
             }
         }
 
         // ----- Krzywa strojenia: odchylenie celu od stroju równomiernego (¢) dla każdego klawisza -----
-        Canvas(
-            Modifier.weight(1f).fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures { p ->
-                        val padL = 44.dp.toPx(); val padR = 10.dp.toPx()
-                        val plotW = size.width - padL - padR
-                        val m = FIRST_KEY + ((p.x - padL) / plotW * (LAST_KEY - FIRST_KEY)).roundToInt()
-                        sel = m.coerceIn(FIRST_KEY, LAST_KEY)
-                    }
-                }
-        ) {
+        Canvas(Modifier.weight(1f).fillMaxWidth().chartGestures(false)) {
             drawRect(pal.panel)
-            val padL = 44.dp.toPx(); val padR = 10.dp.toPx(); val padT = 8.dp.toPx(); val padB = 8.dp.toPx()
+            val padL = dpB.dp.toPx(); val padR = 16.dp.toPx(); val padT = 10.dp.toPx(); val padB = 24.dp.toPx()
             val plotW = size.width - padL - padR
             val plotH = size.height - padT - padB
-            val yMin = -40.0; val yMax = 80.0
-            fun xOf(m: Int) = padL + (m - FIRST_KEY).toFloat() / (LAST_KEY - FIRST_KEY) * plotW
-            fun yOf(c: Double) = padT + ((yMax - c) / (yMax - yMin)).toFloat() * plotH
+            val xSpan = xHi - xLo
+            fun xOf(m: Int) = padL + (m - xLo) / xSpan * plotW
+            fun yOf(c: Double) = padT + ((sHi - c) / (sHi - sLo)).toFloat().coerceIn(-3f, 4f) * plotH
             val small = TextStyle(fontSize = 12.sp, color = pal.dim)
-            for (c in intArrayOf(-40, 0, 40, 80)) {
-                val y = yOf(c.toDouble())
-                drawLine(if (c == 0) pal.dim else pal.line, Offset(padL, y), Offset(padL + plotW, y), 1f)
-                val r = measurer.measure(if (c > 0) "+$c" else if (c < 0) "−${-c}" else "0", small)
-                drawText(r, topLeft = Offset(padL - r.size.width - 6.dp.toPx(), y - r.size.height / 2f))
+            // Siatka pozioma: krok dobierany do zakresu.
+            val range = sHi - sLo
+            val tick = doubleArrayOf(1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0).firstOrNull { range / it <= 7.0 } ?: 500.0
+            var c = Math.ceil(sLo / tick) * tick
+            while (c <= sHi + 1e-9) {
+                val y = yOf(c)
+                val zero = Math.abs(c) < 1e-9
+                drawLine(if (zero) pal.dim else pal.line, Offset(padL, y), Offset(padL + plotW, y), 1f)
+                val txt = if (c > 0.0) "+${c.roundToInt()}" else if (c < 0.0) "−${(-c).roundToInt()}" else "0"
+                val r = measurer.measure(txt, small)
+                drawText(r, topLeft = Offset(padL - r.size.width - 4.dp.toPx(), y - r.size.height / 2f))
+                c += tick
             }
-            for (m in 24..108 step 12) {
-                val x = floor(xOf(m)) + 0.5f
-                drawLine(pal.line, Offset(x, padT), Offset(x, padT + plotH), 1f)
-            }
-            val path = Path()
+            val step = when { xSpan > 40f -> 12; xSpan > 20f -> 6; xSpan > 10f -> 3; else -> 1 }
             for (m in FIRST_KEY..LAST_KEY) {
-                val x = xOf(m); val y = yOf(tuning.stretchCents(m).coerceIn(yMin - 10, yMax + 10))
-                if (m == FIRST_KEY) path.moveTo(x, y) else path.lineTo(x, y)
+                if (m < xLo - 1 || m > xHi + 1) continue
+                if (m % 12 != 0 && (m - 24) % step != 0) continue
+                val x = floor(xOf(m)) + 0.5f
+                if (x < padL || x > padL + plotW) continue
+                drawLine(pal.line, Offset(x, padT), Offset(x, padT + plotH), 1f)
+                val r = measurer.measure(noteLabel(m), small)
+                val tx = (x - r.size.width / 2f).coerceIn(0f, size.width - r.size.width)
+                drawText(r, topLeft = Offset(tx, padT + plotH + 4.dp.toPx()))
             }
-            drawPath(path, pal.needle, style = Stroke(width = 2.dp.toPx()))
-            val sx = floor(xOf(sel)) + 0.5f
-            drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
-            drawCircle(pal.text, 4.dp.toPx(), Offset(xOf(sel), yOf(tuning.stretchCents(sel).coerceIn(yMin - 10, yMax + 10))))
+            clipRect(padL, padT, padL + plotW, padT + plotH) {
+                val path = Path()
+                for (m in FIRST_KEY..LAST_KEY) {
+                    val x = xOf(m); val y = yOf(tuning.stretchCents(m))
+                    if (m == FIRST_KEY) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, pal.needle, style = Stroke(width = 2.dp.toPx()))
+                val sx = floor(xOf(sel)) + 0.5f
+                drawLine(Color(0xFFFF0000), Offset(sx, padT), Offset(sx, padT + plotH), 1.5f)
+                drawCircle(pal.text, 4.dp.toPx(), Offset(xOf(sel), yOf(tuning.stretchCents(sel))))
+            }
         }
 
         // ----- Zgrywanie oktaw w czterech rejestrach (bas, niski środek, środek, góra): dotknięcie zmienia q -----
@@ -245,11 +329,11 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
                         .background(pal.pill, RoundedCornerShape(18.dp))
                         .clickable {
                             if (st.octaveAuto) vm.setOctaveAuto(false)
-                            else vm.setOctaveQ(region, if (q >= 6) 1 else q + 1)
+                            else vm.setOctaveQ(region, when (q) { 0 -> 1; 6 -> 0; else -> q + 1 })
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("${2 * q}:$q", color = if (st.octaveAuto) pal.dim else pal.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                    Text(OctaveRuleSettings.label(q), color = if (st.octaveAuto) pal.dim else pal.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

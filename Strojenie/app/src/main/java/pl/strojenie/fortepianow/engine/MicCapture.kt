@@ -329,13 +329,13 @@ class TuningSession(private val capture: AudioSource) {
         )
     }
 
-    /** Wycinek widma (+-100 ct) wokół najsilniejszego z pierwszych czterech alikwotów. */
+    /** Wycinek widma (+-260 ct) wokół najsilniejszego z pierwszych czterech alikwotów. */
     private fun buildSlice(spec: Spectrum, a: StringAnalysis, targetF0: Double): SpectrumSlice? {
         val partial = a.partials.filter { it.n <= 4 }.maxByOrNull { it.amplitude }
             ?: a.partials.firstOrNull() ?: return null
         val center = partial.n * targetF0 * sqrt(1.0 + a.inharmonicityB * partial.n * partial.n)
-        val half = 100.0
-        val count = 401
+        val half = 260.0
+        val count = 1041
         val values = FloatArray(count)
         var maxValue = 0.0
         for (i in 0 until count) {

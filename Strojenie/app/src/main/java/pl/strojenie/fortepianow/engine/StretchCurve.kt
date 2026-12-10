@@ -128,16 +128,16 @@ fun interface OctaveRule {
  * Reguły zgrywania oktaw dla czterech rejestrów. Wartość q oznacza zgranie q-tego alikwotu
  * górnej nuty z 2q-tym alikwotem dolnej: 1 = 2:1, 2 = 4:2, 3 = 6:3, 4 = 8:4, 5 = 10:5, 6 = 12:6.
  * Większe q daje większe rozciągnięcie. Rejestr wyznacza dolna nuta oktawy:
- * bas (A0-B1), niski środek (C2-B2), środek (C3-B5), góra (od C6).
+ * bas (A0-B1), niski środek (C2-B2), środek (C3-E5), sopran (od F5).
  */
 data class OctaveRuleSettings(
     val bass: Int = 3,
     val lowMid: Int = 2,
-    val mid: Int = 1,
+    val mid: Int = 2,
     val treble: Int = 1
 ) {
     init {
-        require(listOf(bass, lowMid, mid, treble).all { it in 1..6 }) { "q musi być w zakresie 1..6" }
+        require(listOf(bass, lowMid, mid, treble).all { it in 0..6 }) { "q musi być w zakresie 0..6" }
     }
 
     fun q(region: Int): Int = when (region) {
@@ -152,7 +152,7 @@ data class OctaveRuleSettings(
         when {
             lower < 36 -> bass
             lower < 48 -> lowMid
-            lower < 72 -> mid
+            lower < TREBLE_FROM -> mid
             else -> treble
         }
     }
@@ -160,11 +160,17 @@ data class OctaveRuleSettings(
     fun encode(): String = "$bass,$lowMid,$mid,$treble"
 
     /** Opis do wyświetlenia, np. "6:3 / 4:2 / 2:1 / 2:1". */
-    fun describe(): String = (0..3).joinToString(" / ") { "${2 * q(it)}:${q(it)}" }
+    fun describe(): String = (0..3).joinToString(" / ") { label(q(it)) }
 
     companion object {
         val DEFAULT = OctaveRuleSettings()
-        val REGION_NAMES = listOf("Bas (A0–B1)", "Niski środek (C2–B2)", "Środek (C3–B5)", "Góra (od C6)")
+
+        /** Od tej dolnej nuty oktawy (F5) zaczyna się sopran (domyślnie 2:1). */
+        const val TREBLE_FROM = 77
+
+        /** Etykieta reguły: q = 0 oznacza podwójną oktawę 4:1, reszta to q:2q zapisane jako 2q:q. */
+        fun label(q: Int): String = if (q == 0) "4:1" else "${2 * q}:$q"
+        val REGION_NAMES = listOf("Bas (A0–B1)", "Niski środek (C2–B2)", "Środek (C3–E5)", "Sopran (od F5)")
 
         /** Skok rozciągnięcia między sąsiednimi klawiszami (ct), powyżej którego warto ostrzec. */
         const val JUMP_WARNING_CENTS = 6.0
@@ -172,7 +178,7 @@ data class OctaveRuleSettings(
         /** Uszkodzony lub pusty zapis daje ustawienia domyślne (nigdy wyjątek). */
         fun parse(text: String): OctaveRuleSettings {
             val v = text.split(',').map { it.trim().toIntOrNull() }
-            if (v.size != 4 || v.any { it == null || it !in 1..6 }) return DEFAULT
+            if (v.size != 4 || v.any { it == null || it !in 0..6 }) return DEFAULT
             return OctaveRuleSettings(v[0]!!, v[1]!!, v[2]!!, v[3]!!)
         }
     }
@@ -188,11 +194,12 @@ class StretchCurve private constructor(
         const val FIRST = 21   // A0
         const val LAST = 108   // C8
 
-        /** Reguła domyślna: bas 6:3, niski środek 4:2, reszta 2:1. Do dostrojenia na ucho/instrumencie. */
+        /** Reguła domyślna: bas 6:3, niski środek i środek 4:2, sopran (od F5) 2:1. Do dostrojenia na ucho/instrumencie. */
         val DEFAULT_RULE = OctaveRule { lower ->
             when {
                 lower < 36 -> 3
                 lower < 48 -> 2
+                lower < OctaveRuleSettings.TREBLE_FROM -> 2
                 else -> 1
             }
         }
@@ -217,19 +224,27 @@ class StretchCurve private constructor(
                 val off = temperament.offsetFromEqualAnchoredAtA(m % 12)
                 f[idx(m)] = equal * 2.0.pow(off / 1200.0)
             }
-            // W górę: dźwięk górny wynika z dolnego o oktawę niżej.
-            for (m in 72..LAST) {
-                val lower = m - 12
-                val q = rule.q(lower); val p = 2 * q
-                val bl = profile.b(lower); val bu = profile.b(m)
-                f[idx(m)] = p * f[idx(lower)] * sqrt(1 + bl * p * p) / (q * sqrt(1 + bu * q * q))
-            }
-            // W dół: dźwięk dolny wynika z górnego o oktawę wyżej.
+            // W dół: dźwięk dolny wynika z górnego o oktawę wyżej (4:1 nie dotyczy basu: wtedy 2:1).
             for (m in 59 downTo FIRST) {
                 val upper = m + 12
-                val q = rule.q(m); val p = 2 * q
+                val q = rule.q(m).coerceAtLeast(1); val p = 2 * q
                 val bl = profile.b(m); val bu = profile.b(upper)
                 f[idx(m)] = q * f[idx(upper)] * sqrt(1 + bu * q * q) / (p * sqrt(1 + bl * p * p))
+            }
+            // W górę: dźwięk górny wynika z dolnego o oktawę niżej. q = 0 oznacza podwójną oktawę 4:1:
+            // 4. alikwot dźwięku o dwie oktawy niższego zgrany z podstawową górnego.
+            for (m in 72..LAST) {
+                val lower = m - 12
+                val q = rule.q(lower)
+                val bu = profile.b(m)
+                if (q == 0) {
+                    val l2 = m - 24
+                    f[idx(m)] = 4.0 * f[idx(l2)] * sqrt(1 + profile.b(l2) * 16.0)
+                } else {
+                    val p = 2 * q
+                    val bl = profile.b(lower)
+                    f[idx(m)] = p * f[idx(lower)] * sqrt(1 + bl * p * p) / (q * sqrt(1 + bu * q * q))
+                }
             }
             return StretchCurve(a4, temperament, f, overrides)
         }

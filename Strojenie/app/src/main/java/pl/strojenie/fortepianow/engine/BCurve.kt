@@ -102,7 +102,7 @@ object PartialOffsets {
  * krzywej B. Oktawy zgrywane wg standardu branżowego: bas (do B1) 6:3, dalej 4:2 w całej skali.
  */
 object TuningCurve {
-    val DEFAULT_RULE = OctaveRuleSettings(bass = 3, lowMid = 2, mid = 2, treble = 2)
+    val DEFAULT_RULE = OctaveRuleSettings(bass = 3, lowMid = 2, mid = 2, treble = 1)
 
     private fun fullProfile(measured: Map<Int, Double>): Map<Int, Double> {
         val c = BCurve.fit(measured)
@@ -115,18 +115,18 @@ object TuningCurve {
      * W basie podstawowa jest słaba (zwłaszcza w niskich pianinach), a stroiciel zgrywa alikwoty
      * wyższe: dobieramy q tak, by zgrywany alikwot dolnej nuty (2q-ty) leżał nie niżej niż
      * około 330 Hz. Próg rośnie razem z B, gdy jest ono wyraźnie większe od typowego dla tej nuty
-     * (krótkie, sztywne struny niskiego pianina), do 1,7 raza. Od C4 w górę zostaje 4:2, a q nigdy
+     * (krótkie, sztywne struny niskiego pianina), do 1,7 raza. Od C4 w górę zostaje 4:2, a od F5 (sopran) 2:1, a q nigdy
      * nie maleje w miarę zbliżania się do basu, więc krzywa nie ma uskoków. Przy basie
      * fortepianu koncertowego wychodzą więc zwykle 6:3 i 8:4, w niskim pianinie także 10:5 i 12:6.
      */
     fun autoQ(measured: Map<Int, Double>): IntArray {
         val b = fullProfile(measured)
         val first = StretchCurve.FIRST
-        var result = IntArray(97 - first) { 2 }
+        var result = IntArray(97 - first) { if (it + first >= OctaveRuleSettings.TREBLE_FROM) 1 else 2 }
         // Najwyższe dopuszczalne q (od 5 = 10:5 w dół): bierzemy największe, przy którym
         // rozciągnięcie A0 nie schodzi poniżej -150 ct (nierealnie duże rozciągnięcie basu).
         for (cap in 5 downTo 2) {
-            val q = IntArray(97 - first) { 2 }
+            val q = IntArray(97 - first) { if (it + first >= OctaveRuleSettings.TREBLE_FROM) 1 else 2 }
             for (l in 59 downTo first) {
                 val f0 = 440.0 * Math.pow(2.0, (l - 69) / 12.0)
                 val k = kotlin.math.sqrt(b.getValue(l) / BProfile.defaultB(l)).coerceIn(1.0, 1.7)

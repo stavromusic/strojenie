@@ -8,6 +8,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import java.util.Locale
 import pl.strojenie.fortepianow.engine.Pitch
@@ -223,19 +227,20 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val pal = LocalPalette.current
     Box(
         Modifier.height(40.dp).background(if (selected) pal.accent else pal.pill, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick).padding(horizontal = 18.dp),
+            .clickable(onClick = onClick).padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = if (selected) pal.bar else pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = if (selected) pal.bar else pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Unit) {
     val pal = LocalPalette.current
-    Dialog(onDismissRequest = onClose) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxWidth().background(pal.bar, RoundedCornerShape(20.dp)).padding(20.dp),
+            Modifier.fillMaxWidth(0.94f).background(pal.bar, RoundedCornerShape(20.dp)).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Wygląd", color = pal.dim, fontSize = 14.sp)
@@ -243,12 +248,25 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 for (m in ThemeMode.values()) Chip(m.label, st.theme == m) { vm.setTheme(m) }
             }
             Text("Strój A4", color = pal.dim, fontSize = 14.sp)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Suwak częstotliwości A4 z krokiem 0,01 Hz i podgląd wartości w ramce pod nim.
+            Slider(
+                value = st.a4.toFloat().coerceIn(415f, 466f),
+                onValueChange = { vm.setA4(Math.round(it * 100.0) / 100.0) },
+                valueRange = 415f..466f,
+                colors = SliderDefaults.colors(
+                    thumbColor = pal.accent, activeTrackColor = pal.accent, inactiveTrackColor = pal.pill
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Box(
+                Modifier.fillMaxWidth().height(52.dp).border(1.5.dp, pal.line, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(String.format(PL, "%.2f Hz", st.a4), color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Chip("−1", false) { vm.setA4(st.a4 - 1.0) }
                 Chip("−0,1", false) { vm.setA4(st.a4 - 0.1) }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(String.format(PL, "%.1f", st.a4), color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
                 Chip("+0,1", false) { vm.setA4(st.a4 + 0.1) }
                 Chip("+1", false) { vm.setA4(st.a4 + 1.0) }
             }
@@ -257,10 +275,8 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 Chip("442", st.a4 == 442.0) { vm.setA4(442.0) }
                 Chip("415", st.a4 == 415.0) { vm.setA4(415.0) }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Chip("Wyczyść pomiary B", false) { vm.clearB() }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
-            }
+            Chip("Wyczyść pomiary B", false) { vm.clearB() }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
         }
     }
 }
