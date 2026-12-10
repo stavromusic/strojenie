@@ -170,7 +170,7 @@ class TuningSession(private val capture: AudioSource) {
         private const val ONSET_BLOCK = 1024
         private const val MIN_WINDOW = 8192
         private const val PRE_WINDOW = 32768
-        private const val ONSET_RATIO = 2.0
+        private const val ONSET_RATIO = 3.0
         private const val SURE_SCORE = 1.6
         private const val STRONG_ONSET = 5.0
         private const val SURE_MARGIN = 0.5
@@ -270,9 +270,12 @@ class TuningSession(private val capture: AudioSource) {
             val current = detected
             // Nowy klawisz rozpoznajemy tylko po uderzeniu. Bez nowego uderzenia (dźwięk wybrzmiewa,
             // w tle brum, rezonans strun) zostaje poprzednio rozpoznany klawisz: nic nie "przeskakuje".
-            if (!w.onset && current != null) {
+            // Uderzenie, które wypadło na sam początek okna (za nim prawie nie ma ciszy), jest już stare:
+            // to to samo uderzenie, co przed chwilą, tylko z oknem przesuniętym o kolejne ułamki sekundy.
+            val newOnset = w.onset && (current == null || (w.pre != null && w.pre.size >= 8192))
+            if (!newOnset && current != null) {
                 midi = current
-            } else if (!w.onset) {
+            } else if (!newOnset) {
                 return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
             } else {
                 var det: NoteDetector.Detection? = null
@@ -287,6 +290,10 @@ class TuningSession(private val capture: AudioSource) {
                 }
                 lastDebug += " det=${det?.midi}/${det?.score}"
                 if (det == null) return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
+                // Niska nuta o słabym wyniku i słabym ataku to zwykle stuk klawisza lub dłoni, nie struna.
+                if (det.midi < 57 && (det.score < 2.5 || w.strength < STRONG_ONSET)) {
+                    return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
+                }
                 // Pewne rozpoznanie (wysoki wynik albo wyraźna przewaga) przyjmujemy od razu: dyszkant
                 // gaśnie w ułamku sekundy i nie doczekałby drugiego potwierdzenia.
                 val sure = det.score >= SURE_SCORE || det.margin >= SURE_MARGIN

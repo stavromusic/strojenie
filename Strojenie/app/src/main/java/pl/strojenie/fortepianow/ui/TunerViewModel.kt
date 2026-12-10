@@ -153,9 +153,16 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val s = _state.value
         var shown = r
-        if (r.quality == Quality.GOOD) {
+        val held = lastGood
+        // Po wybrzmieniu dźwięku analiza szumu daje słabe, "pływające" wyniki: nie zastępują one
+        // dobrego pomiaru, jeśli odbiegają od niego o więcej niż 12 ct przy niewielkim sygnale.
+        val noisy = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.snr < 60.0 &&
+            kotlin.math.abs(1200.0 * kotlin.math.ln(r.f0 / held.f0) / kotlin.math.ln(2.0)) > 12.0
+        if (r.quality == Quality.GOOD && !noisy) {
             lastGood = r
             lastGoodAt = now
+        } else if (noisy) {
+            shown = held!!.copy(stale = true)
         } else if (r.quality != Quality.CLIPPING) {
             // Pomiar zostaje na ekranie do następnego dźwięku (jak w aplikacji wzorcowej).
             val g = lastGood

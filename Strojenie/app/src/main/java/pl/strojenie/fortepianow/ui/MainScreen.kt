@@ -1,6 +1,12 @@
 package pl.strojenie.fortepianow.ui
 
 import android.app.Activity
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,9 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,29 +54,38 @@ import pl.strojenie.fortepianow.engine.Quality
 private val PL = Locale("pl", "PL")
 private val NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "B", "H")
 
-private fun isNightHour(): Boolean {
-    val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return h >= 19 || h < 7
-}
-
 fun noteLabel(midi: Int): String = NAMES[midi % 12] + (midi / 12 - 1)
 
 @Composable
 fun MainScreen(vm: TunerViewModel) {
     val st by vm.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
-    // Tryb Auto: noc między 19:00 a 7:00 albo gdy telefon ma włączony ciemny motyw.
-    var nightHours by remember { mutableStateOf(isNightHour()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            nightHours = isNightHour()
-            delay(30_000L)
+    // Tryb Auto: czujnik światła w telefonie (ciemno -> noc, jasno -> dzień, z histerezą).
+    // Gdy telefon nie ma czujnika, obowiązuje motyw systemu.
+    val ctx = LocalContext.current
+    var lightNight by remember { mutableStateOf<Boolean?>(null) }
+    DisposableEffect(Unit) {
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_LIGHT)
+        var smooth = -1f
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val lux = e.values[0]
+                smooth = if (smooth < 0f) lux else smooth + (lux - smooth) * 0.2f
+                val cur = lightNight
+                if (cur == null) lightNight = smooth < 40f
+                else if (!cur && smooth < 25f) lightNight = true
+                else if (cur && smooth > 60f) lightNight = false
+            }
+            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
+        if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        onDispose { sm?.unregisterListener(listener) }
     }
     val dark = when (st.theme) {
         ThemeMode.NIGHT -> true
         ThemeMode.DAY -> false
-        ThemeMode.AUTO -> systemDark || nightHours
+        ThemeMode.AUTO -> lightNight ?: systemDark
     }
     val pal = if (dark) NightPalette else DayPalette
 

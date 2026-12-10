@@ -74,6 +74,20 @@ object NoteDetector {
             if (score > bestScore) { secondScore = bestScore; bestScore = score; bestMidi = FIRST + i }
             else if (score > secondScore) secondScore = score
         }
+        // Kontrola oktawy w dół: w basie podstawowa bywa cicha, a drugi alikwot najsilniejszy. Jeśli
+        // klawisz oktawę niżej ma prawie taki sam wynik i w widmie są piki w nieparzystych
+        // wielokrotnościach jego podstawowej (1,5 i 2,5 razy f0 wybranego), to jest to ten niższy.
+        if (bestMidi - 12 >= FIRST) {
+            val lowIdx = bestMidi - 12 - FIRST
+            val lowScore = B_VARIANTS.maxOf { scoreKey(peaks, targetsHz[lowIdx], bs[lowIdx] * it) }
+            val f = targetsHz[bestMidi - FIRST]
+            val odd = peaks.any { p ->
+                p.rel >= 0.08 && listOf(1.5, 2.5).any { m -> abs(1200.0 * ln(p.freq / (m * f)) / LN2) < 25.0 }
+            }
+            if (odd && lowScore >= bestScore - 0.4 && lowScore >= MIN_SCORE) {
+                return Detection(bestMidi - 12, lowScore, 0.0)
+            }
+        }
         return if (bestMidi >= 0 && bestScore >= MIN_SCORE) Detection(bestMidi, bestScore, bestScore - secondScore) else null
     }
 
@@ -97,6 +111,8 @@ object NoteDetector {
     }
 
     private fun scoreKey(peaks: List<Peak>, f0: Double, b: Double): Double {
+        // Dyszkant jest rozciągnięty ponad stroik równomierny (nawet +40 ct przy C8): tolerancja rośnie.
+        val tol = if (f0 > 1000.0) TOLERANCE_CENTS + 30.0 * minOf(1.0, (f0 - 1000.0) / 3000.0) else TOLERANCE_CENTS
         var explained = 0.0
         var unexplained = 0.0
         var fundamental = false
@@ -115,7 +131,7 @@ object NoteDetector {
                 val d = abs(1200.0 * ln(p.freq / expected) / LN2)
                 if (d < bestD) { bestD = d; bestN = n }
             }
-            if (bestN > 0 && bestD <= TOLERANCE_CENTS) {
+            if (bestN > 0 && bestD <= tol) {
                 explained += p.w
                 if (bestN == 1 && p.rel >= FUNDAMENTAL_MIN_REL) fundamental = true
                 if (p.rel >= 0.3 && bestN < lowestStrongN) lowestStrongN = bestN
@@ -180,11 +196,13 @@ object NoteDetector {
         val highStrong = merged.any { it.first >= 1000.0 && it.second >= 0.5 * amax0 }
         // Najwyższy dyszkant (powyżej 2 kHz) brzmi prawie czystym tonem; niższe, słabsze piki to
         // resztki wybrzmiewających wcześniej nut i rezonanse, nie jego alikwoty.
-        val topNote = strongestHz >= 2000.0
-        val kept = merged.filter {
-            !(it.first < HUM_BELOW_HZ && (highStrong || (it.second < 0.7 * amax0 && strongestHz > 400.0))) &&
-                !(topNote && it.first < 0.6 * strongestHz && it.second < 0.8 * amax0)
+        val afterHum = merged.filter {
+            !(it.first < HUM_BELOW_HZ && (highStrong || (it.second < 0.7 * amax0 && strongestHz > 400.0)))
         }
+        val top = afterHum.firstOrNull()
+        val kept = if (top != null && top.first >= 2000.0) {
+            afterHum.filter { !(it.first < 0.6 * top.first && it.second < 0.8 * top.second) }
+        } else afterHum
         val amax = kept.firstOrNull()?.second ?: return null
         if (amax < floor * minTop) return null           // za cicho: to tło, nie dźwięk
         // Lokalnie (+-30% częstotliwości) pik musi też wyraźnie wystawać ponad szum wokół siebie:
