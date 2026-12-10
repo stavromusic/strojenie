@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE }
+enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH }
 
 /** Ikona rysowana w kwadracie [s] px od punktu (x0, y0); kreska ma stałą grubość w px. */
 private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Float, s: Float, w: Float) {
@@ -80,6 +80,34 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
                 drawLine(color, Offset(px(k), py(0.26f)), Offset(px(k), py(0.40f)), w * 0.8f, StrokeCap.Round)
                 drawLine(color, Offset(px(k), py(0.74f)), Offset(px(k), py(0.60f)), w * 0.8f, StrokeCap.Round)
             }
+        }
+        IconType.INHARM -> {
+            // Osie i krzywa rosnąca ku górnemu rogowi z punktami pomiarowymi.
+            drawLine(color, Offset(px(0.14f), py(0.12f)), Offset(px(0.14f), py(0.86f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.14f), py(0.86f)), Offset(px(0.90f), py(0.86f)), w, StrokeCap.Round)
+            val c = Path().apply {
+                moveTo(px(0.20f), py(0.56f)); lineTo(px(0.38f), py(0.66f)); lineTo(px(0.56f), py(0.60f))
+                lineTo(px(0.72f), py(0.38f)); lineTo(px(0.86f), py(0.14f))
+            }
+            drawPath(c, color, style = st)
+            for ((a, b) in listOf(0.38f to 0.66f, 0.72f to 0.38f)) drawCircle(color, w * 0.9f, Offset(px(a), py(b)))
+        }
+        IconType.BACK -> {
+            drawLine(color, Offset(px(0.84f), py(0.5f)), Offset(px(0.18f), py(0.5f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.18f), py(0.5f)), Offset(px(0.42f), py(0.26f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.18f), py(0.5f)), Offset(px(0.42f), py(0.74f)), w, StrokeCap.Round)
+        }
+        IconType.TRASH -> {
+            drawLine(color, Offset(px(0.16f), py(0.26f)), Offset(px(0.84f), py(0.26f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.38f), py(0.26f)), Offset(px(0.38f), py(0.14f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.62f), py(0.26f)), Offset(px(0.62f), py(0.14f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.38f), py(0.14f)), Offset(px(0.62f), py(0.14f)), w, StrokeCap.Round)
+            val t = Path().apply {
+                moveTo(px(0.24f), py(0.26f)); lineTo(px(0.29f), py(0.86f)); lineTo(px(0.71f), py(0.86f)); lineTo(px(0.76f), py(0.26f))
+            }
+            drawPath(t, color, style = st)
+            drawLine(color, Offset(px(0.43f), py(0.40f)), Offset(px(0.44f), py(0.72f)), w * 0.8f, StrokeCap.Round)
+            drawLine(color, Offset(px(0.57f), py(0.40f)), Offset(px(0.56f), py(0.72f)), w * 0.8f, StrokeCap.Round)
         }
         IconType.MORE -> {
             for (k in -1..1) drawCircle(color, 0.07f * s, Offset(px(0.5f + k * 0.26f), py(0.5f)))

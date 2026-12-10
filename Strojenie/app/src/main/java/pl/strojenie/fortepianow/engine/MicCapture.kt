@@ -139,7 +139,8 @@ data class Reading(
     val residualCents: Double = 0.0,  // jakość dopasowania modelu nieharmoniczności (RMS, ct)
     val midi: Int = 0,                // rozpoznany (lub zablokowany) klawisz; 0 = brak
     val slice: SpectrumSlice? = null,  // wycinek widma do narysowania na ekranie
-    val stale: Boolean = false         // true: odczyt przytrzymany po wybrzmieniu dźwięku
+    val stale: Boolean = false,        // true: odczyt przytrzymany po wybrzmieniu dźwięku
+    val partialCount: Int = 0          // ile alikwotów dopasowano (B jest zmierzone dopiero od 4)
 )
 
 /**
@@ -324,7 +325,7 @@ class TuningSession(private val capture: AudioSource) {
         val cents = smoother.add(Pitch.cents(a.f0, target))
         return Reading(
             a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
-            midi, buildSlice(spec, a, target)
+            midi, buildSlice(spec, a, target), partialCount = a.partials.size
         )
     }
 

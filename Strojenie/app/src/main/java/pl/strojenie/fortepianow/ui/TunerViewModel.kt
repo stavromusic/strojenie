@@ -12,8 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import pl.strojenie.fortepianow.engine.BCurve
 import pl.strojenie.fortepianow.engine.BProfile
+import pl.strojenie.fortepianow.engine.MapCodec
+import pl.strojenie.fortepianow.engine.StableBCollector
+import pl.strojenie.fortepianow.engine.TuningCurve
 import pl.strojenie.fortepianow.engine.MicCapture
+import pl.strojenie.fortepianow.engine.OctaveRuleSettings
 import pl.strojenie.fortepianow.engine.Pitch
 import pl.strojenie.fortepianow.engine.Quality
 import pl.strojenie.fortepianow.engine.Reading
@@ -30,6 +35,12 @@ data class TunerState(
     val theme: ThemeMode = ThemeMode.AUTO,
     val listening: Boolean = false,
     val micDenied: Boolean = false,
+    val measuredB: Map<Int, Double> = emptyMap(),   // zmierzone B klawiszy (MIDI -> B)
+    val appliedB: Map<Int, Double> = emptyMap(),    // pomiary B zastosowane w silniku (po "Zastosuj")
+    val octaveRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 2),         // zgrywanie oktaw wg rejestrów (q:2q)
+    val appliedRule: OctaveRuleSettings = OctaveRuleSettings(3, 2, 2, 2),
+    val octaveAuto: Boolean = true,                  // automatyczny dobór q (8:4, 10:5 w basie niskich pianin)
+    val appliedAuto: Boolean = true,
 )
 
 class TunerViewModel(app: Application) : AndroidViewModel(app) {
@@ -40,13 +51,87 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         TunerState(
             a4 = prefs.getFloat("a4", 440f).toDouble().coerceIn(415.0, 466.0),
             theme = runCatching { ThemeMode.valueOf(prefs.getString("motyw", "AUTO") ?: "AUTO") }
-                .getOrDefault(ThemeMode.AUTO)
+                .getOrDefault(ThemeMode.AUTO),
+            measuredB = MapCodec.decode(prefs.getString("pomiary_B", "") ?: ""),
+            appliedB = MapCodec.decode(prefs.getString("zastosowane_B", "") ?: ""),
+            octaveRule = OctaveRuleSettings.parse(prefs.getString("zasada_oktaw", "") ?: "")
+                .takeIf { prefs.contains("zasada_oktaw") } ?: OctaveRuleSettings(3, 2, 2, 2),
+            octaveAuto = prefs.getBoolean("oktawy_auto", true),
+            appliedAuto = prefs.getBoolean("zastosowane_auto", true),
+            appliedRule = OctaveRuleSettings.parse(prefs.getString("zastosowana_zasada", "") ?: "")
+                .takeIf { prefs.contains("zastosowana_zasada") } ?: OctaveRuleSettings(3, 2, 2, 2)
         )
     )
     val state: StateFlow<TunerState> = _state
 
     @Volatile private var targets = DoubleArray(88) { Pitch.midiToHz(21 + it, _state.value.a4) }
     private val bArr = DoubleArray(88) { BProfile.defaultB(21 + it) }
+    private val bCollector = StableBCollector()
+    private var collectMidi = 0
+
+    // Silnik używa krzywej B dopiero po naciśnięciu "Zastosuj"; wcześniej model ogólny.
+    init { rebuildPriors(_state.value.appliedB); rebuildTargets(_state.value.a4) }
+
+    /** Zmiana zgrania oktaw w rejestrze (0 = bas ... 3 = góra): q = 1..6, czyli 2:1 ... 12:6. */
+    fun setOctaveAuto(on: Boolean) {
+        prefs.edit().putBoolean("oktawy_auto", on).apply()
+        _state.update { it.copy(octaveAuto = on) }
+    }
+
+    fun setOctaveQ(region: Int, q: Int) {
+        val rule = _state.value.octaveRule.withRegion(region, q.coerceIn(1, 6))
+        prefs.edit().putString("zasada_oktaw", rule.encode()).apply()
+        _state.update { it.copy(octaveRule = rule) }
+    }
+
+    /** Cele strojenia: do czasu "Zastosuj" strój równomierny, potem krzywa ze zmierzonych B. */
+    private fun rebuildTargets(
+        a4: Double,
+        applied: Map<Int, Double> = _state.value.appliedB,
+        rule: OctaveRuleSettings = _state.value.appliedRule,
+        auto: Boolean = _state.value.appliedAuto
+    ) {
+        targets = if (applied.isEmpty()) DoubleArray(88) { Pitch.midiToHz(21 + it, a4) }
+        else TuningCurve.build(a4, applied, rule, auto).let { c -> DoubleArray(88) { c.targetHz(21 + it) } }
+    }
+
+    /** Docelowa częstotliwość klawisza (z krzywej strojenia po "Zastosuj"). */
+    fun targetFor(midi: Int): Double = targets[(midi - 21).coerceIn(0, 87)]
+
+    /** B oczekiwane przez silnik: zmierzone dla klawisza, a dla pozostałych z dopasowanej krzywej. */
+    private fun rebuildPriors(measured: Map<Int, Double>) {
+        val curve = BCurve.fit(measured)
+        for (i in bArr.indices) bArr[i] = measured[21 + i] ?: curve.b(21 + i)
+    }
+
+    private fun storeB(map: Map<Int, Double>) {
+        prefs.edit().putString("pomiary_B", MapCodec.encode(map)).apply()
+        _state.update { it.copy(measuredB = map) }
+    }
+
+    fun removeB(midi: Int) = storeB(_state.value.measuredB - midi)
+
+    /** Przekazuje bieżące pomiary B (i dopasowaną z nich krzywą) do silnika rozpoznawania. */
+    fun applyB() {
+        val map = _state.value.measuredB
+        prefs.edit().putString("zastosowane_B", MapCodec.encode(map)).apply()
+        val rule = _state.value.octaveRule
+        val auto = _state.value.octaveAuto
+        prefs.edit().putString("zastosowana_zasada", rule.encode()).putBoolean("zastosowane_auto", auto).apply()
+        rebuildPriors(map)
+        rebuildTargets(_state.value.a4, map, rule, auto)
+        lastGood = null
+        _state.update { it.copy(appliedB = map, appliedRule = rule, appliedAuto = auto) }
+    }
+
+    fun clearB() {
+        storeB(emptyMap())
+        prefs.edit().putString("zastosowane_B", "").apply()
+        rebuildPriors(emptyMap())
+        rebuildTargets(_state.value.a4, emptyMap())
+        lastGood = null
+        _state.update { it.copy(appliedB = emptyMap()) }
+    }
 
     private var capture: MicCapture? = null
     private var session: TuningSession? = null
@@ -69,7 +154,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     fun setA4(value: Double) {
         val v = (Math.round(value * 10.0) / 10.0).coerceIn(415.0, 466.0)
         prefs.edit().putFloat("a4", v.toFloat()).apply()
-        targets = DoubleArray(88) { Pitch.midiToHz(21 + it, v) }
+        rebuildTargets(v)
         lastGood = null
         _state.update { it.copy(a4 = v) }
         tone?.setFrequency(toneHz())
@@ -161,6 +246,12 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         if (r.quality == Quality.GOOD && !noisy) {
             lastGood = r
             lastGoodAt = now
+            // Zapis B tylko z pomiaru z co najmniej 4 alikwotów i tylko po kilku zgodnych odczytach.
+            if (!r.stale && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
+                if (r.midi != collectMidi) { bCollector.reset(); collectMidi = r.midi }
+                val b = bCollector.add(r.f0, r.inharmonicityB, r.residualCents)
+                if (b != null) storeB(_state.value.measuredB + (r.midi to b))
+            }
         } else if (noisy) {
             shown = held!!.copy(stale = true)
         } else if (r.quality != Quality.CLIPPING) {

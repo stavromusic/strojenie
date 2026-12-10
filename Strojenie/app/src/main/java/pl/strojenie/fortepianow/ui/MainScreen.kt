@@ -100,6 +100,7 @@ fun MainScreen(vm: TunerViewModel) {
     }
 
     var menu by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf(0) }   // 0 = strojenie, 1 = nieharmoniczność
     // Stroboskop: pasma włączone/wyłączone (zostaje sama kreska) i powiększenie skali w poziomie.
     var strobeBands by remember { mutableStateOf(true) }
     var strobeZoom by remember { mutableStateOf(1f) }
@@ -110,14 +111,14 @@ fun MainScreen(vm: TunerViewModel) {
             val r = st.reading
             val good = r != null && r.quality == Quality.GOOD && r.f0 > 0.0
             val shownMidi = st.lockedMidi ?: st.midi
-            val targetHz = if (shownMidi != 0) Pitch.midiToHz(shownMidi, st.a4) else 0.0
+            val targetHz = if (shownMidi != 0) vm.targetFor(shownMidi) else 0.0
             val cents: Double? = if (good) r!!.cents else null
             val hzShown: Double = if (good) r!!.f0 else targetHz
             val stale = good && r!!.stale
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
 
-            Column(Modifier.fillMaxSize()) {
+            if (screen == 1) InharmonicityScreen(st, vm) { screen = 0 } else Column(Modifier.fillMaxSize()) {
                 // ----- Pasek górny -----
                 Box(
                     Modifier.fillMaxWidth().background(pal.bar)
@@ -138,7 +139,10 @@ fun MainScreen(vm: TunerViewModel) {
                             IconButton(IconType.SPEAKER, active = st.tone) { vm.toggleTone() }
                         }
                         Box(Modifier.width(8.dp))
-                        IconPill { IconButton(IconType.MORE, active = false) { menu = true } }
+                        IconPill {
+                            IconButton(IconType.INHARM, active = false) { screen = 1 }
+                            IconButton(IconType.MORE, active = false) { menu = true }
+                        }
                     }
                 }
 
@@ -253,7 +257,10 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 Chip("442", st.a4 == 442.0) { vm.setA4(442.0) }
                 Chip("415", st.a4 == 415.0) { vm.setA4(415.0) }
             }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Chip("Wyczyść pomiary B", false) { vm.clearB() }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
+            }
         }
     }
 }
