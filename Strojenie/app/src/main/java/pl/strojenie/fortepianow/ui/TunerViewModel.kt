@@ -34,6 +34,8 @@ data class TunerState(
     val a4: Double = 440.0,
     val theme: ThemeMode = ThemeMode.AUTO,
     val skin: Skin = Skin.TURKUS,
+    val measureMidi: Int = 0,           // klawisz mierzony do krzywej B (0 = żaden)
+    val measureDone: Boolean = false,   // true: pomiar B tego klawisza zapisany
     val listening: Boolean = false,
     val micDenied: Boolean = false,
     val measuredB: Map<Int, Double> = emptyMap(),   // zmierzone B klawiszy (MIDI -> B)
@@ -277,9 +279,19 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             lastGoodAt = now
             // Zapis B tylko z pomiaru z co najmniej 4 alikwotów i tylko po kilku zgodnych odczytach.
             if (!r.stale && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
-                if (r.midi != collectMidi) { bCollector.reset(); collectMidi = r.midi }
+                if (r.midi != collectMidi) {
+                    bCollector.reset(); collectMidi = r.midi
+                    // Nowy dźwięk: poprzedni klawisz wraca do zwykłego koloru, nowy zaczyna migać na czerwono.
+                    _state.update { it.copy(measureMidi = r.midi, measureDone = false) }
+                }
                 val b = bCollector.add(r.f0, r.inharmonicityB, r.residualCents)
-                if (b != null) storeB(_state.value.measuredB + (r.midi to b))
+                if (b != null) {
+                    storeB(_state.value.measuredB + (r.midi to b))
+                    _state.update { it.copy(measureMidi = r.midi, measureDone = true) }   // zapisano: zielony
+                }
+            } else if (!r.stale && r.midi != 0 && r.midi != _state.value.measureMidi && _state.value.measureMidi != 0) {
+                // Zagrano inny dźwięk, którego nie da się zmierzyć do krzywej: znacznik znika.
+                _state.update { it.copy(measureMidi = 0, measureDone = false) }
             }
         } else if (noisy) {
             shown = held!!.copy(stale = true)

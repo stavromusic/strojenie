@@ -101,7 +101,8 @@ fun SpectrumPanel(
             val x = floor(xOf(c)) + 0.5f
             if (x in 0f..w) {
                 val isZero = abs(c) < 0.001f
-                drawLine(if (isZero) pal.dim else pal.line, Offset(x, topPad), Offset(x, h - botPad), 1f)
+                // Zerowej linii siatki nie rysujemy: w tym miejscu stoi czerwona kreska (inaczej kreska wyglądałaby na podwójną).
+                if (!isZero) drawLine(pal.line, Offset(x, topPad), Offset(x, h - botPad), 1f)
                 if (slice != null) {
                     val hz = slice.centerHz * 2.0.pow(c / 1200.0)
                     txt(String.format(PL, "%.${hzDecimals}f", hz), x, 3f, small)

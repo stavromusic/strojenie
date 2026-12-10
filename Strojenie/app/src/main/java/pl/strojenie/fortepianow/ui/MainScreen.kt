@@ -190,6 +190,7 @@ fun MainScreen(vm: TunerViewModel) {
                     KeyboardView(
                         activeMidi = shownMidi, locked = st.lockedMidi != null, dimmed = stale,
                         fitAll = landscape, onTapKey = { vm.tapKey(it) },
+                        measureMidi = st.measureMidi, measureDone = st.measureDone,
                         modifier = Modifier.fillMaxWidth().height(if (landscape) 96.dp else 150.dp)
                     )
                 }

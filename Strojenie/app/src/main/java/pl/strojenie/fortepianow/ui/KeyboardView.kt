@@ -1,6 +1,12 @@
 package pl.strojenie.fortepianow.ui
 
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -69,6 +75,8 @@ fun KeyboardView(
     locked: Boolean,
     dimmed: Boolean,
     fitAll: Boolean,
+    measureMidi: Int = 0,           // klawisz mierzony do krzywej B: miga na czerwono
+    measureDone: Boolean = false,   // true: pomiar zapisany, klawisz świeci na zielono
     onTapKey: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -84,6 +92,10 @@ fun KeyboardView(
         )
     }
     val tap by rememberUpdatedState(onTapKey)
+    val blink by rememberInfiniteTransition(label = "pomiar").animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "miganie"
+    )
 
     // Klawisz rozpoznany poza widocznym fragmentem: płynne przesunięcie, by był na środku.
     LaunchedEffect(activeMidi) {
@@ -153,6 +165,10 @@ fun KeyboardView(
         val whiteBot = if (pal.dark) Color(0xFFB4B6B5) else Color(0xFFDADBDF)
         val accTop = pal.accent
         val accBot = pal.accent.copy(alpha = 1f).let { Color(it.red * 0.72f, it.green * 0.72f, it.blue * 0.72f, 1f) }
+        // Pomiar do krzywej B: czerwony (miga) w trakcie, zielony po zapisie.
+        val redTop = pal.red; val redBot = Color(pal.red.red * 0.72f, pal.red.green * 0.72f, pal.red.blue * 0.72f, 1f)
+        val doneTop = if (pal.dark) Color(0xFF4FA36B) else Color(0xFF3FAE5E)
+        val doneBot = Color(doneTop.red * 0.72f, doneTop.green * 0.72f, doneTop.blue * 0.72f, 1f)
         val r = max(2f, w * 0.08f).coerceAtMost(6f * dens)
         val activeAlpha = if (dimmed) 0.55f else 1f
         val labelSize = if (w >= 22f * dens) 15.sp else if (w >= 13f * dens) 12.sp else 0.sp
@@ -169,8 +185,12 @@ fun KeyboardView(
             val x0 = (n * w - scroll).roundToInt().toFloat()
             val x1 = ((n + 1) * w - scroll).roundToInt().toFloat()
             val active = m == activeMidi
-            val top = if (active) accTop.copy(alpha = activeAlpha) else whiteTop
-            val bot = if (active) accBot.copy(alpha = activeAlpha) else whiteBot
+            var top = if (active) accTop.copy(alpha = activeAlpha) else whiteTop
+            var bot = if (active) accBot.copy(alpha = activeAlpha) else whiteBot
+            if (m == measureMidi && measureMidi != 0) {
+                if (measureDone) { top = doneTop; bot = doneBot }
+                else { top = lerp(top, redTop, blink); bot = lerp(bot, redBot, blink) }
+            }
             drawRoundRect(
                 Brush.verticalGradient(listOf(top, bot), startY = 0f, endY = H),
                 topLeft = Offset(x0 + gap / 2f, -r), size = Size(x1 - x0 - gap, H + r - onePx),
@@ -201,8 +221,12 @@ fun KeyboardView(
             val x0 = (c - bw / 2f).roundToInt().toFloat()
             val x1 = (c + bw / 2f).roundToInt().toFloat()
             val active = m == activeMidi
-            val top = if (active) accBot.copy(alpha = activeAlpha) else Color(0xFF2A2B2E)
-            val bot = if (active) accTop.copy(alpha = activeAlpha) else Color(0xFF0C0C0D)
+            var top = if (active) accBot.copy(alpha = activeAlpha) else Color(0xFF2A2B2E)
+            var bot = if (active) accTop.copy(alpha = activeAlpha) else Color(0xFF0C0C0D)
+            if (m == measureMidi && measureMidi != 0) {
+                if (measureDone) { top = doneBot; bot = doneTop }
+                else { top = lerp(top, redBot, blink); bot = lerp(bot, redTop, blink) }
+            }
             val br = max(1.5f, bw * 0.12f)
             drawRoundRect(
                 Brush.verticalGradient(listOf(top, bot), startY = 0f, endY = bh),
