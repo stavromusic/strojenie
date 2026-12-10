@@ -100,7 +100,9 @@ fun MainScreen(vm: TunerViewModel) {
     }
 
     var menu by remember { mutableStateOf(false) }
-    var fine by remember { mutableStateOf(false) }
+    // Stroboskop: pasma włączone/wyłączone (zostaje sama kreska) i powiększenie skali w poziomie.
+    var strobeBands by remember { mutableStateOf(true) }
+    var strobeZoom by remember { mutableStateOf(1f) }
 
     CompositionLocalProvider(LocalPalette provides pal) {
         BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
@@ -131,6 +133,7 @@ fun MainScreen(vm: TunerViewModel) {
                                 active = st.lockedMidi != null) {
                                 if (st.lockedMidi != null) vm.unlock()
                             }
+                            IconButton(IconType.STROBE, active = !strobeBands) { strobeBands = !strobeBands }
                             IconButton(IconType.FREEZE, active = st.frozen) { vm.toggleFreeze() }
                             IconButton(IconType.SPEAKER, active = st.tone) { vm.toggleTone() }
                         }
@@ -151,7 +154,7 @@ fun MainScreen(vm: TunerViewModel) {
 
                 // ----- Strobo -----
                 StrobeView(
-                    cents = cents, stale = stale, fine = fine, onToggleFine = { fine = !fine },
+                    cents = cents, stale = stale, zoom = strobeZoom, onZoom = { strobeZoom = it }, bands = strobeBands,
                     modifier = Modifier.fillMaxWidth().height(if (landscape) 62.dp else 84.dp)
                 )
                 Box(Modifier.fillMaxWidth().height(if (landscape) 4.dp else 28.dp), contentAlignment = Alignment.Center) {

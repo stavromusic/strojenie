@@ -1,7 +1,7 @@
 package pl.strojenie.fortepianow.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,8 +84,9 @@ class StrobeScale(
 fun StrobeView(
     cents: Double?,
     stale: Boolean,
-    fine: Boolean,
-    onToggleFine: () -> Unit,
+    zoom: Float,
+    onZoom: (Float) -> Unit,
+    bands: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
@@ -111,20 +112,26 @@ fun StrobeView(
         }
     }
 
-    Canvas(modifier.pointerInput(Unit) { detectTapGestures(onTap = { onToggleFine() }) }) {
+    val zoomNow by rememberUpdatedState(zoom)
+    // Powiększenie skali tylko w poziomie: rozsunięcie dwoma palcami (liczy się wyłącznie zmiana skali).
+    Canvas(modifier.pointerInput(Unit) {
+        detectTransformGestures { _, _, z, _ -> onZoom((zoomNow * z).coerceIn(1f, 12f)) }
+    }) {
         val w = size.width
         val h = size.height
         val wide = w > 600.dp.toPx()
-        val sc = if (fine) StrobeScale.FINE else if (wide) StrobeScale.WIDE else StrobeScale.NARROW
+        // Od powiększenia 3x skala przechodzi na dokładną tabelę (do +-20 ct), dalej rozciąga się ją dalej.
+        val sc = if (zoom >= 3f) StrobeScale.FINE else if (wide) StrobeScale.WIDE else StrobeScale.NARROW
+        val zEff = if (zoom >= 3f) zoom / 3f else zoom
         val cx = (w / 2f).roundToInt().toFloat()
-        val half = w / 2f
+        val half = w / 2f * zEff
         val one = 1f
         val hasValue = target != null
 
         drawRect(pal.strip)
 
         // Jasne pasma strobo.
-        if (hasValue) {
+        if (hasValue && bands) {
             val period = w / 4f
             val ph = phase - floor(phase)
             val bandW = period * 0.5f
@@ -157,6 +164,7 @@ fun StrobeView(
         }
         for (t in sc.ticks) {
             if (t > sc.maxCents * 1.001f) continue
+            if (sc.frac(t) * zEff > 1.001f) continue
             for (sgn in intArrayOf(-1, 1)) {
                 val isLabel = sc.labels.contains(t)
                 tickAt(cx + sgn * sc.frac(t) * half, if (isLabel) tickLong else tickShort, pal.text, 1f)
@@ -179,13 +187,14 @@ fun StrobeView(
         }
         label("0", cx, TextStyle(fontSize = fs, color = pal.text))
         for (t in sc.labels) {
+            if (sc.frac(t) * zEff > 1.001f) continue
             val txt = if (t == floor(t)) t.toInt().toString() else t.toString()
             for (sgn in intArrayOf(-1, 1)) label(txt, cx + sgn * sc.frac(t) * half, style)
         }
 
         // Wskazówka pomiaru.
         if (hasValue) {
-            val x = cx + sc.frac(shown) * half
+            val x = (cx + sc.frac(shown) * half).coerceIn(2f, w - 2f)
             val nx = floor(x) + 0.5f
             val nw = (2.dp.toPx()).roundToInt().coerceAtLeast(2).toFloat()
             val color = if (isStale) Color(0xFFFF0000).copy(alpha = 0.45f) else Color(0xFFFF0000)

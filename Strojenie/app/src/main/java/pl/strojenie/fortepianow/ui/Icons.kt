@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE }
+enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE }
 
 /** Ikona rysowana w kwadracie [s] px od punktu (x0, y0); kreska ma stałą grubość w px. */
 private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Float, s: Float, w: Float) {
@@ -71,6 +71,15 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
             }
             drawPath(sh, color, style = st)
             drawCircle(color, w * 0.8f, Offset(px(0.5f), py(0.65f)))
+        }
+        IconType.STROBE -> {
+            // Ramka skali z pionową kreską pośrodku i kreskami podziałki po bokach.
+            drawRoundRect(color, Offset(px(0.08f), py(0.26f)), Size(0.84f * s, 0.48f * s), CornerRadius(0.06f * s), style = st)
+            drawLine(color, Offset(px(0.5f), py(0.10f)), Offset(px(0.5f), py(0.90f)), w * 1.4f, StrokeCap.Round)
+            for (k in floatArrayOf(0.26f, 0.38f, 0.62f, 0.74f)) {
+                drawLine(color, Offset(px(k), py(0.26f)), Offset(px(k), py(0.40f)), w * 0.8f, StrokeCap.Round)
+                drawLine(color, Offset(px(k), py(0.74f)), Offset(px(k), py(0.60f)), w * 0.8f, StrokeCap.Round)
+            }
         }
         IconType.MORE -> {
             for (k in -1..1) drawCircle(color, 0.07f * s, Offset(px(0.5f + k * 0.26f), py(0.5f)))
