@@ -147,7 +147,7 @@ fun MainScreen(vm: TunerViewModel) {
                         }
                         Box(Modifier.width(8.dp))
                         IconPill {
-                            IconButton(IconType.INHARM, active = false) { screen = 1 }
+                            IconButton(IconType.INHARM, active = false) { vm.startMeasuring(); screen = 1 }
                             IconButton(IconType.MORE, active = false) { menu = true }
                         }
                     }

@@ -34,6 +34,7 @@ data class TunerState(
     val a4: Double = 440.0,
     val theme: ThemeMode = ThemeMode.AUTO,
     val skin: Skin = Skin.TURKUS,
+    val measuring: Boolean = true,      // true: aplikacja zbiera pomiary B do krzywej (wyłączone po "Zastosuj")
     val measureMidi: Int = 0,           // klawisz mierzony do krzywej B (0 = żaden)
     val measureDone: Boolean = false,   // true: pomiar B tego klawisza zapisany
     val listening: Boolean = false,
@@ -74,7 +75,10 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private var collectMidi = 0
 
     // Silnik używa krzywej B dopiero po naciśnięciu "Zastosuj"; wcześniej model ogólny.
-    init { rebuildPriors(_state.value.appliedB); rebuildTargets(_state.value.a4) }
+    init {
+        rebuildPriors(_state.value.appliedB); rebuildTargets(_state.value.a4)
+        _state.update { it.copy(measuring = it.appliedB.isEmpty()) }
+    }
 
     /** Zmiana zgrania oktaw w rejestrze (0 = bas ... 3 = góra): q = 0..6: 4:1 (podwójna oktawa), 2:1 ... 12:6. */
     fun setOctaveAuto(on: Boolean) {
@@ -125,7 +129,12 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         rebuildPriors(map)
         rebuildTargets(_state.value.a4, map, rule, auto)
         lastGood = null
-        _state.update { it.copy(appliedB = map, appliedRule = rule, appliedAuto = auto) }
+        _state.update { it.copy(appliedB = map, appliedRule = rule, appliedAuto = auto, measuring = false, measureMidi = 0, measureDone = false) }
+    }
+
+    /** Włącza zbieranie pomiarów B (po wejściu w zakładkę nieharmoniczności). */
+    fun startMeasuring() {
+        if (!_state.value.measuring) _state.update { it.copy(measuring = true) }
     }
 
     fun clearB() {
@@ -134,7 +143,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         rebuildPriors(emptyMap())
         rebuildTargets(_state.value.a4, emptyMap())
         lastGood = null
-        _state.update { it.copy(appliedB = emptyMap()) }
+        _state.update { it.copy(appliedB = emptyMap(), measuring = true) }
     }
 
     private var capture: MicCapture? = null
@@ -278,7 +287,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             lastGood = r
             lastGoodAt = now
             // Zapis B tylko z pomiaru z co najmniej 4 alikwotów i tylko po kilku zgodnych odczytach.
-            if (!r.stale && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
+            if (_state.value.measuring && !r.stale && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
                 if (r.midi != collectMidi) {
                     bCollector.reset(); collectMidi = r.midi
                     // Nowy dźwięk: poprzedni klawisz wraca do zwykłego koloru, nowy zaczyna migać na czerwono.
