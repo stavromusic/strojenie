@@ -151,6 +151,8 @@ object TuningCurve {
             val arr = autoQ(measured)
             OctaveRule { lower -> arr[(lower - StretchCurve.FIRST).coerceIn(0, arr.size - 1)] }
         } else rule.toRule()
-        return StretchCurve.build(a4, Temperament.EQUAL, BProfile(all), octaveRule)
+        // Temperacja oktawy F3-E4 wg wykresu użytkownika (kwarty/kwinty/tercje z zadanymi dudnieniami).
+        val plan = TemperamentPlan.compute(a4) { all.getValue(it) }
+        return StretchCurve.build(a4, Temperament.EQUAL, BProfile(all), octaveRule, anchors = plan)
     }
 }

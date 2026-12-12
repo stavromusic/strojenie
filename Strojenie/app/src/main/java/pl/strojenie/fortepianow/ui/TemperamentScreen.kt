@@ -1,0 +1,208 @@
+package pl.strojenie.fortepianow.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.sqrt
+import pl.strojenie.fortepianow.engine.BCurve
+import pl.strojenie.fortepianow.engine.Quality
+import pl.strojenie.fortepianow.engine.TemperamentPlan
+import pl.strojenie.fortepianow.engine.TemperamentPlan.Kind
+import pl.strojenie.fortepianow.engine.TuningCurve
+
+private val PL = Locale("pl", "PL")
+
+/** Krok przewodnika: dźwięk do nastawienia, dźwięk odniesienia, rodzaj interwału i zadane dudnienia. */
+private class GuideStep(val tune: Int, val ref: Int, val kind: Kind?, val beats: Double, val octaveQ: Int = 0)
+
+private fun kindLabel(s: GuideStep): String = when (s.kind) {
+    Kind.FOURTH_WIDE -> "kwarta większa"
+    Kind.FIFTH_NARROW -> "kwinta mniejsza"
+    Kind.THIRD_WIDE -> "tercja większa"
+    null -> "oktawa ${2 * s.octaveQ}:${s.octaveQ}"
+}
+
+private fun hz(v: Double) = String.format(PL, "%.2f Hz", v)
+private fun bt(v: Double) = String.format(PL, "%.2f", v)
+
+/**
+ * Przewodnik po temperacji F3-E4: kolejne kroki z wykresu ("Tuning graph" i "Big 3rd's"),
+ * dźwięk do nastawienia, interwał, zadane dudnienia i dudnienia zmierzone na żywo.
+ */
+@Composable
+fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
+    val pal = LocalPalette.current
+    BackHandler(onBack = onBack)
+
+    val measured = st.measuredB
+    val bFit = remember(measured) { BCurve.fit(measured) }
+    fun bOf(m: Int) = measured[m] ?: bFit.b(m)
+    val plan = remember(measured, st.a4) { TemperamentPlan.compute(st.a4) { bOf(it) } }
+    val tuning = remember(measured, st.a4, st.octaveRule, st.octaveAuto) {
+        TuningCurve.build(st.a4, measured, st.octaveRule, st.octaveAuto)
+    }
+    val e3q = remember(measured, st.octaveRule, st.octaveAuto) {
+        (if (st.octaveAuto) TuningCurve.autoQ(measured)[52 - 21] else st.octaveRule.toRule().q(52)).coerceAtLeast(1)
+    }
+    val steps = remember(e3q) {
+        TemperamentPlan.STEPS.filter { it.tune != null }.map {
+            GuideStep(it.tune!!, if (it.tune == it.upper) it.lower else it.upper, it.kind, it.beats)
+        } + GuideStep(52, 64, null, 0.0, e3q)
+    }
+    var idx by remember { mutableIntStateOf(0) }
+    val step = steps[idx]
+
+    /** Cel dźwięku wg temperacji (Hz); dla E3 z krzywej strojenia (oktawa wg reguły). */
+    fun planHz(m: Int): Double = if (m in TemperamentPlan.FIRST..TemperamentPlan.LAST) plan[m - TemperamentPlan.FIRST] else tuning.targetHz(m)
+
+    // Pomiar na żywo dźwięku nastawianego w tym kroku.
+    val r = st.reading
+    val live: Double? = if (r != null && r.quality == Quality.GOOD && r.midi == step.tune)
+        vm.targetFor(step.tune) * 2.0.pow(r.cents / 1200.0) else null
+    // Dźwięk odniesienia: ostatnio zmierzony, a gdy go nie grano, wartość z planu.
+    fun freqOf(m: Int): Double = if (m == step.tune && live != null) live else st.f0Seen[m] ?: planHz(m)
+
+    fun beatOf(s: GuideStep, fTune: Double): Double {
+        val fRef = st.f0Seen[s.ref] ?: planHz(s.ref)
+        return if (s.kind == null) {
+            val q = s.octaveQ; val p = 2 * q
+            abs(q * fRef * sqrt(1 + bOf(s.ref) * q * q) - p * fTune * sqrt(1 + bOf(s.tune) * p * p))
+        } else {
+            val lowerIsTune = s.tune < s.ref
+            val fl = if (lowerIsTune) fTune else fRef
+            val fu = if (lowerIsTune) fRef else fTune
+            val lo = minOf(s.tune, s.ref); val up = maxOf(s.tune, s.ref)
+            TemperamentPlan.beat(s.kind, fl, bOf(lo), fu, bOf(up))
+        }
+    }
+
+    val target = planHz(step.tune)
+    val beatNow = live?.let { beatOf(step, it) }
+    val diff = beatNow?.let { it - step.beats }
+    val ok = diff != null && abs(diff) <= 0.05
+    val green = Color(0xFF4FA36B)
+    val cents = live?.let { 1200.0 * ln(it / target) / ln(2.0) }
+
+    // Dźwięki już nastawione w krokach 0..idx oraz A3; tercje kontrolne nowo dostępne w tym kroku.
+    val tunedNow = remember(idx) { (steps.take(idx + 1).map { it.tune } + 57).toSet() }
+    val tunedBefore = remember(idx) { (steps.take(idx).map { it.tune } + 57).toSet() }
+    val thirds = TemperamentPlan.THIRDS.filter {
+        it.lower in tunedNow && it.upper in tunedNow && !(it.lower in tunedBefore && it.upper in tunedBefore)
+    }
+
+    Column(Modifier.fillMaxSize().background(pal.bg)) {
+        Box(
+            Modifier.fillMaxWidth().background(pal.bar)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        ) {
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(IconType.BACK, active = false, onClick = onBack)
+                Text("${idx + 1}/${steps.size}", color = pal.dim, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp).weight(1f))
+                Nav("‹", idx > 0) { idx-- }
+                Spacer(Modifier.size(8.dp))
+                Nav("›", idx < steps.size - 1) { idx++ }
+            }
+        }
+
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(noteLabel(step.tune), color = pal.accent, fontSize = 64.sp, fontWeight = FontWeight.Bold)
+            Text(hz(target), color = pal.text, fontSize = 24.sp)
+            Text(
+                "${noteLabel(minOf(step.tune, step.ref))} – ${noteLabel(maxOf(step.tune, step.ref))}  ${kindLabel(step)}",
+                color = pal.dim, fontSize = 18.sp, textAlign = TextAlign.Center
+            )
+            Text(
+                if (step.kind == null) "0 /s" else "${bt(step.beats)} /s",
+                color = pal.text, fontSize = 36.sp, fontWeight = FontWeight.Bold
+            )
+
+            // Dudnienia zmierzone i wskaźnik różnicy względem zadanych (±1 /s).
+            Text(
+                if (beatNow != null) String.format(PL, "%.2f /s", beatNow) else "– /s",
+                color = if (beatNow == null) pal.dim else if (ok) green else pal.needle,
+                fontSize = 30.sp, fontWeight = FontWeight.Bold
+            )
+            Canvas(Modifier.fillMaxWidth().height(36.dp)) {
+                val w = size.width; val h = size.height
+                drawLine(pal.line, Offset(0f, h / 2f), Offset(w, h / 2f), 1f)
+                for (k in -4..4) {
+                    val x = floor(w / 2f + k * (w / 2f) / 4f) + 0.5f
+                    drawLine(pal.line, Offset(x, h * 0.3f), Offset(x, h * 0.7f), 1f)
+                }
+                val cx = floor(w / 2f) + 1f
+                drawLine(pal.red, Offset(cx, 0f), Offset(cx, h), 2f)
+                if (diff != null) {
+                    val x = floor(w / 2f + (diff.coerceIn(-1.0, 1.0) * (w / 2f)).toFloat()) + 0.5f
+                    drawLine(if (ok) green else pal.needle, Offset(x, 2f), Offset(x, h - 2f), 4f)
+                }
+            }
+            Text(
+                if (cents != null) String.format(PL, "%+.1f ¢", cents) else "– ¢",
+                color = if (cents == null) pal.dim else pal.text, fontSize = 22.sp
+            )
+
+            // Tercje kontrolne dostępne dopiero w tym kroku.
+            for (t in thirds) {
+                val fl = st.f0Seen[t.lower] ?: planHz(t.lower)
+                val fu = st.f0Seen[t.upper] ?: planHz(t.upper)
+                val got = TemperamentPlan.beat(t.kind, fl, bOf(t.lower), fu, bOf(t.upper))
+                Text(
+                    "${noteLabel(t.lower)} – ${noteLabel(t.upper)}   ${bt(t.beats)} /s   (${bt(got)})",
+                    color = if (abs(got - t.beats) <= 0.3) green else pal.dim, fontSize = 18.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Nav(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val pal = LocalPalette.current
+    Box(
+        Modifier.size(44.dp).background(pal.pill, RoundedCornerShape(22.dp))
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (enabled) pal.accent else pal.dim.copy(alpha = 0.4f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+    }
+}

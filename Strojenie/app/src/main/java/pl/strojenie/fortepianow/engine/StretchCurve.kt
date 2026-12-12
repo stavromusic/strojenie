@@ -214,18 +214,27 @@ class StretchCurve private constructor(
             temperament: Temperament = Temperament.EQUAL,
             profile: BProfile = BProfile(emptyMap()),
             rule: OctaveRule = DEFAULT_RULE,
-            overrides: Map<Int, Double> = emptyMap()
+            overrides: Map<Int, Double> = emptyMap(),
+            anchors: DoubleArray? = null   // gotowa temperacja F3..E4 (MIDI 53..64), np. z TemperamentPlan
         ): StretchCurve {
             val f = DoubleArray(LAST - FIRST + 1)
             fun idx(m: Int) = m - FIRST
 
-            for (m in 60..71) {
-                val equal = Pitch.midiToHz(m, a4)
-                val off = temperament.offsetFromEqualAnchoredAtA(m % 12)
-                f[idx(m)] = equal * 2.0.pow(off / 1200.0)
+            // Oktawa odniesienia: albo gotowa temperacja F3..E4, albo C4..B4 wg [temperament].
+            val baseLo: Int; val baseHi: Int
+            if (anchors != null) {
+                baseLo = TemperamentPlan.FIRST; baseHi = TemperamentPlan.LAST
+                for (m in baseLo..baseHi) f[idx(m)] = anchors[m - baseLo]
+            } else {
+                baseLo = 60; baseHi = 71
+                for (m in 60..71) {
+                    val equal = Pitch.midiToHz(m, a4)
+                    val off = temperament.offsetFromEqualAnchoredAtA(m % 12)
+                    f[idx(m)] = equal * 2.0.pow(off / 1200.0)
+                }
             }
             // W dół: dźwięk dolny wynika z górnego o oktawę wyżej (4:1 nie dotyczy basu: wtedy 2:1).
-            for (m in 59 downTo FIRST) {
+            for (m in baseLo - 1 downTo FIRST) {
                 val upper = m + 12
                 val q = rule.q(m).coerceAtLeast(1); val p = 2 * q
                 val bl = profile.b(m); val bu = profile.b(upper)
@@ -233,7 +242,7 @@ class StretchCurve private constructor(
             }
             // W górę: dźwięk górny wynika z dolnego o oktawę niżej. q = 0 oznacza podwójną oktawę 4:1:
             // 4. alikwot dźwięku o dwie oktawy niższego zgrany z podstawową górnego.
-            for (m in 72..LAST) {
+            for (m in baseHi + 1..LAST) {
                 val lower = m - 12
                 val q = rule.q(lower)
                 val bu = profile.b(m)

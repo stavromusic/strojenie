@@ -125,7 +125,7 @@ fun MainScreen(vm: TunerViewModel) {
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
 
-            if (screen == 1) InharmonicityScreen(st, vm) { screen = 0 } else Column(Modifier.fillMaxSize()) {
+            if (screen == 1) InharmonicityScreen(st, vm) { screen = 0 } else if (screen == 2) TemperamentScreen(st, vm) { screen = 0 } else Column(Modifier.fillMaxSize()) {
                 // ----- Pasek górny -----
                 Box(
                     Modifier.fillMaxWidth().background(pal.bar)
@@ -147,6 +147,7 @@ fun MainScreen(vm: TunerViewModel) {
                         }
                         Box(Modifier.width(8.dp))
                         IconPill {
+                            IconButton(IconType.TEMPER, active = false) { screen = 2 }
                             IconButton(IconType.INHARM, active = false) { vm.startMeasuring(); screen = 1 }
                             IconButton(IconType.MORE, active = false) { menu = true }
                         }

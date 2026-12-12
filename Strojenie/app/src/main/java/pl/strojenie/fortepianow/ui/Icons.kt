@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH }
+enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH, TEMPER }
 
 /** Ikona rysowana w kwadracie [s] px od punktu (x0, y0); kreska ma stałą grubość w px. */
 private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Float, s: Float, w: Float) {
@@ -91,6 +91,14 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
             }
             drawPath(c, color, style = st)
             for ((a, b) in listOf(0.38f to 0.66f, 0.72f to 0.38f)) drawCircle(color, w * 0.9f, Offset(px(a), py(b)))
+        }
+        IconType.TEMPER -> {
+            // Schody: kolejne kroki temperacji.
+            val pts = listOf(0.14f to 0.80f, 0.14f to 0.60f, 0.38f to 0.60f, 0.38f to 0.40f, 0.62f to 0.40f, 0.62f to 0.20f, 0.86f to 0.20f)
+            for (i in 0 until pts.size - 1) {
+                drawLine(color, Offset(px(pts[i].first), py(pts[i].second)), Offset(px(pts[i + 1].first), py(pts[i + 1].second)), w, StrokeCap.Round)
+            }
+            drawLine(color, Offset(px(0.14f), py(0.80f)), Offset(px(0.86f), py(0.80f)), w, StrokeCap.Round)
         }
         IconType.BACK -> {
             drawLine(color, Offset(px(0.84f), py(0.5f)), Offset(px(0.18f), py(0.5f)), w, StrokeCap.Round)
