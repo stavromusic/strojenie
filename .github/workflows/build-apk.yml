@@ -1,24 +1,33 @@
 name: Zbuduj APK
+
 on:
-  workflow_dispatch:
+  workflow_dispatch:        # ręczne uruchomienie z zakładki Actions
   push:
-    branches: [main, master]
+    branches: [ main, master ]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: 8.7
+          gradle-version: '8.7'
+
       - name: Zbuduj wersję debug
-        working-directory: Strojenie
         run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+
+      - name: Uruchom testy silnika
+        run: gradle testDebugUnitTest --no-daemon
+        continue-on-error: true
+
+      - uses: actions/upload-artifact@v7
         with:
-          name: strojenie-apk
-          path: Strojenie/app/build/outputs/apk/debug/app-debug.apk
+          name: strojenie-fortepianow-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
