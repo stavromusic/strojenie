@@ -66,6 +66,18 @@ class ToneGenerator(private val sampleRate: Int = 44100) {
                 if (t.write(pcm, 0, pcm.size) < 0) break
                 if (stopping && synth.isSilent) break
             }
+            // Wyciszenie jest już w danych, ale w buforze AudioTrack czeka jeszcze głośny dźwięk sprzed niego.
+            // Zapis ciszy o długości całego bufora wypycha go do odtworzenia; dopiero potem można zatrzymać
+            // i zwolnić track. Natychmiastowe stop()+release() ucinało ogon i dawało trzask.
+            if (stopping) {
+                java.util.Arrays.fill(pcm, 0.toShort())
+                var padded = 0
+                val frames = t.bufferSizeInFrames + pcm.size
+                while (padded < frames) {
+                    if (t.write(pcm, 0, pcm.size) < 0) break
+                    padded += pcm.size
+                }
+            }
             try { t.stop() } catch (_: IllegalStateException) {}
             t.release()
         }, "ToneGenerator").also { it.priority = Thread.MAX_PRIORITY; it.start() }
@@ -73,6 +85,9 @@ class ToneGenerator(private val sampleRate: Int = 44100) {
     }
 
     fun setFrequency(hz: Double) { synth.frequency = hz }
+
+    /** Dodaje drugi ton (0 = wyłączony), żeby usłyszeć dudnienia między dwoma tonami. */
+    fun setSecondFrequency(hz: Double) { synth.frequency2 = hz }
 
     fun setVolume(volume: Float) { if (!stopping) synth.targetGain = gainFor(volume) }
 

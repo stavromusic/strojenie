@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH, TEMPER }
+enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH, TEMPER, EXPORT, IMPORT }
 
 /** Ikona rysowana w kwadracie [s] px od punktu (x0, y0); kreska ma stałą grubość w px. */
 private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Float, s: Float, w: Float) {
@@ -99,6 +99,18 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
                 drawLine(color, Offset(px(pts[i].first), py(pts[i].second)), Offset(px(pts[i + 1].first), py(pts[i + 1].second)), w, StrokeCap.Round)
             }
             drawLine(color, Offset(px(0.14f), py(0.80f)), Offset(px(0.86f), py(0.80f)), w, StrokeCap.Round)
+        }
+        IconType.EXPORT, IconType.IMPORT -> {
+            // Taca z otwartą górą i strzałka: w górę (eksport) albo w dół (import).
+            drawLine(color, Offset(px(0.18f), py(0.62f)), Offset(px(0.18f), py(0.84f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.18f), py(0.84f)), Offset(px(0.82f), py(0.84f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.82f), py(0.84f)), Offset(px(0.82f), py(0.62f)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.5f), py(0.16f)), Offset(px(0.5f), py(0.66f)), w, StrokeCap.Round)
+            val up = type == IconType.EXPORT
+            val tipY = if (up) 0.16f else 0.66f
+            val baseY = if (up) 0.40f else 0.42f
+            drawLine(color, Offset(px(0.5f), py(tipY)), Offset(px(0.30f), py(baseY)), w, StrokeCap.Round)
+            drawLine(color, Offset(px(0.5f), py(tipY)), Offset(px(0.70f), py(baseY)), w, StrokeCap.Round)
         }
         IconType.BACK -> {
             drawLine(color, Offset(px(0.84f), py(0.5f)), Offset(px(0.18f), py(0.5f)), w, StrokeCap.Round)

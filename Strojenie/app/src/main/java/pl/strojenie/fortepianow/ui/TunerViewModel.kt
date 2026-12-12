@@ -30,10 +30,12 @@ data class TunerState(
     val midi: Int = 0,                  // ostatnio rozpoznany albo zablokowany klawisz (0 = brak)
     val lockedMidi: Int? = null,        // klawisz zablokowany ręcznie
     val frozen: Boolean = false,        // odczyt zatrzymany
+    val trainer: Boolean = false,       // gra trener dudnień (dwa tony)
     val tone: Boolean = false,          // gra dźwięk wzorcowy
     val a4: Double = 440.0,
     val theme: ThemeMode = ThemeMode.AUTO,
     val skin: Skin = Skin.TURKUS,
+    val instrumentName: String = "",   // nazwa ostatnio zapisanego/wczytanego instrumentu
     val measuring: Boolean = true,      // true: aplikacja zbiera pomiary B do krzywej (wyłączone po "Zastosuj")
     val f0Seen: Map<Int, Double> = emptyMap(),   // ostatnio zmierzone f0 dźwięków temperacji (MIDI 52..65)
     val measureMidi: Int = 0,           // klawisz mierzony do krzywej B (0 = żaden)
@@ -55,6 +57,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(
         TunerState(
             a4 = prefs.getFloat("a4", 440f).toDouble().coerceIn(415.0, 466.0),
+            instrumentName = prefs.getString("instrument", "") ?: "",
             skin = runCatching { Skin.valueOf(prefs.getString("skorka", "TURKUS") ?: "TURKUS") }.getOrDefault(Skin.TURKUS),
             theme = runCatching { ThemeMode.valueOf(prefs.getString("motyw", "AUTO") ?: "AUTO") }
                 .getOrDefault(ThemeMode.AUTO),
@@ -173,6 +176,26 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     }
     private var job: Job? = null
     private var tone: ToneGenerator? = null
+    private var trainerTone: ToneGenerator? = null
+
+    /** Trener dudnień: dwa czyste tony 880 Hz i 880 Hz + [beat], by osłuchać się z daną szybkością dudnień. */
+    fun startTrainer(beat: Double) {
+        if (trainerTone != null) return
+        if (tone != null) { tone?.stop(); tone = null; _state.update { it.copy(tone = false) } }
+        val g = ToneGenerator()
+        if (g.start(880.0, 0.5f)) {
+            g.setSecondFrequency(880.0 + beat)
+            trainerTone = g
+            _state.update { it.copy(trainer = true) }
+        }
+    }
+
+    fun setTrainerBeat(beat: Double) { trainerTone?.setSecondFrequency(880.0 + beat) }
+
+    fun stopTrainer() {
+        trainerTone?.stop(); trainerTone = null
+        _state.update { it.copy(trainer = false) }
+    }
 
     @Volatile private var lastGood: Reading? = null
     @Volatile private var lastGoodAt = 0L
@@ -199,6 +222,68 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         lastGood = null
         _state.update { it.copy(a4 = v) }
         tone?.setFrequency(toneHz())
+    }
+
+    /* ---------- Instrumenty (zapis w pamięci telefonu) ---------- */
+
+    private val store by lazy { InstrumentStore(getApplication()) }
+
+    fun listInstruments(): List<Instrument> = store.list()
+
+    /** Zapisuje bieżący stan pod [name]; instrument o tej samej nazwie jest nadpisywany. */
+    fun saveInstrument(name: String): Boolean {
+        val n = name.trim()
+        if (n.isEmpty()) return false
+        val s = _state.value
+        val id = store.list().firstOrNull { it.name.equals(n, ignoreCase = true) }?.id ?: store.newId()
+        return runCatching {
+            store.save(Instrument(id, n, System.currentTimeMillis(), s.a4, s.measuredB, s.appliedB,
+                s.octaveRule, s.appliedRule, s.octaveAuto, s.appliedAuto))
+            prefs.edit().putString("instrument", n).apply()
+            _state.update { it.copy(instrumentName = n) }
+        }.isSuccess
+    }
+
+    /** Wczytuje instrument: pomiary B, zastosowaną krzywą, regułę oktaw i A4. */
+    fun loadInstrument(i: Instrument) {
+        prefs.edit()
+            .putFloat("a4", i.a4.toFloat())
+            .putString("pomiary_B", MapCodec.encode(i.measuredB))
+            .putString("zastosowane_B", MapCodec.encode(i.appliedB))
+            .putString("zasada_oktaw", i.octaveRule.encode())
+            .putString("zastosowana_zasada", i.appliedRule.encode())
+            .putBoolean("oktawy_auto", i.octaveAuto)
+            .putBoolean("zastosowane_auto", i.appliedAuto)
+            .putString("instrument", i.name)
+            .apply()
+        rebuildPriors(i.appliedB)
+        rebuildTargets(i.a4, i.appliedB, i.appliedRule, i.appliedAuto)
+        lastGood = null
+        _state.update {
+            it.copy(a4 = i.a4, measuredB = i.measuredB, appliedB = i.appliedB, octaveRule = i.octaveRule,
+                appliedRule = i.appliedRule, octaveAuto = i.octaveAuto, appliedAuto = i.appliedAuto,
+                instrumentName = i.name, measuring = i.appliedB.isEmpty(), measureMidi = 0, measureDone = false)
+        }
+        tone?.setFrequency(toneHz())
+    }
+
+    fun deleteInstrument(id: String) { store.delete(id) }
+
+    /** Zapisuje instrument jako plik JSON w miejscu wybranym przez użytkownika (SAF). */
+    fun exportInstrument(i: Instrument, uri: android.net.Uri): Boolean = runCatching {
+        getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use {
+            it.write(store.encode(i).toByteArray(Charsets.UTF_8))
+        }
+    }.isSuccess
+
+    /** Wczytuje instrument z pliku JSON i dopisuje go do listy (ta sama nazwa = nadpisanie). */
+    fun importInstrument(uri: android.net.Uri): Boolean {
+        val text = runCatching {
+            getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrNull() ?: return false
+        val inst = store.decode(text) ?: return false
+        val id = store.list().firstOrNull { it.name.equals(inst.name, ignoreCase = true) }?.id ?: store.newId()
+        return runCatching { store.save(inst.copy(id = id)) }.isSuccess
     }
 
     fun setMicDenied(denied: Boolean) = _state.update { it.copy(micDenied = denied) }
@@ -230,6 +315,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleTone() {
+        if (trainerTone != null) stopTrainer()
         val playing = tone != null
         if (playing) {
             tone?.stop(); tone = null
@@ -256,7 +342,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         job = viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
                 val s = _state.value
-                if (s.frozen || s.tone) {
+                if (s.frozen || s.tone || s.trainer) {
                     delay(150)
                     continue
                 }
@@ -269,10 +355,11 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stop() {
         tone?.stop(); tone = null
+        trainerTone?.stop(); trainerTone = null
         job?.cancel(); job = null
         capture?.stop(); capture = null
         session = null
-        _state.update { it.copy(listening = false, tone = false) }
+        _state.update { it.copy(listening = false, tone = false, trainer = false) }
     }
 
     private fun onReading(r: Reading) {

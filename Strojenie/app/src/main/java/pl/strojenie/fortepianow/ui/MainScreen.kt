@@ -125,7 +125,7 @@ fun MainScreen(vm: TunerViewModel) {
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
 
-            if (screen == 1) InharmonicityScreen(st, vm) { screen = 0 } else if (screen == 2) TemperamentScreen(st, vm) { screen = 0 } else Column(Modifier.fillMaxSize()) {
+            if (screen == 1) InharmonicityScreen(st, vm) { screen = 0 } else if (screen == 2) TemperamentScreen(st, vm) { screen = 0 } else if (screen == 3) InstrumentsScreen(st, vm) { screen = 0 } else Column(Modifier.fillMaxSize()) {
                 // ----- Pasek górny -----
                 Box(
                     Modifier.fillMaxWidth().background(pal.bar)
@@ -197,7 +197,7 @@ fun MainScreen(vm: TunerViewModel) {
                 }
             }
 
-            if (menu) SettingsDialog(st, vm) { menu = false }
+            if (menu) SettingsDialog(st, vm, onInstruments = { menu = false; screen = 3 }) { menu = false }
         }
     }
 }
@@ -241,7 +241,7 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Unit) {
+private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onInstruments: () -> Unit, onClose: () -> Unit) {
     val pal = LocalPalette.current
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -299,6 +299,7 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onClose: () -> Un
                 Chip("Kalibruj 440 Hz", false) { vm.calibrate440() }
                 Chip("Zeruj kalibrację", false) { vm.resetCalibration() }
             }
+            Chip("Instrumenty", false) { onInstruments() }
             Chip("Wyczyść pomiary B", false) { vm.clearB() }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
         }

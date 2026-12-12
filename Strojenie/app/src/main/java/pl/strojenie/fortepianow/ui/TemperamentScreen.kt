@@ -20,7 +20,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +74,8 @@ private fun bt(v: Double) = String.format(PL, "%.2f", v)
 fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
     val pal = LocalPalette.current
     BackHandler(onBack = onBack)
+    // Wychodząc z przewodnika, wyłączamy trenera dudnień.
+    DisposableEffect(Unit) { onDispose { vm.stopTrainer() } }
 
     val measured = st.measuredB
     val bFit = remember(measured) { BCurve.fit(measured) }
@@ -86,8 +93,14 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
         } + GuideStep(52, 64, null, 0.0, e3q)
     }
     var idx by remember { mutableIntStateOf(0) }
+    // Trener dudnień: suwak dudnień (/s), domyślnie wartość zadana kroku.
+    var trainBeat by remember(idx) { mutableFloatStateOf(0f) }
     val onChecks = idx == steps.size          // ostatnia strona: kontrola ciągu tercji wielkich
     val step = steps[idx.coerceAtMost(steps.size - 1)]
+    LaunchedEffect(idx) {
+        trainBeat = (if (step.beats > 0.0) step.beats else 6.5).toFloat()
+        if (st.trainer) vm.setTrainerBeat(trainBeat.toDouble())
+    }
 
     /** Cel dźwięku wg temperacji (Hz); dla E3 z krzywej strojenia (oktawa wg reguły). */
     fun planHz(m: Int): Double = if (m in TemperamentPlan.FIRST..TemperamentPlan.LAST) plan[m - TemperamentPlan.FIRST] else tuning.targetHz(m)
@@ -181,7 +194,7 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(noteLabel(step.tune), color = pal.accent, fontSize = 64.sp, fontWeight = FontWeight.Bold)
+            Text(noteLabel(step.tune), color = pal.accent, fontSize = 56.sp, fontWeight = FontWeight.Bold)
             Text(hz(target), color = pal.text, fontSize = 24.sp)
             Text(
                 "${noteLabel(minOf(step.tune, step.ref))} – ${noteLabel(maxOf(step.tune, step.ref))}  ${kindLabel(step)}",
@@ -216,6 +229,26 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
                 if (cents != null) String.format(PL, "%+.1f ¢", cents) else "– ¢",
                 color = if (cents == null) pal.dim else pal.text, fontSize = 22.sp
             )
+
+            // Trener dudnień: dwa czyste tony o różnicy równej wybranym dudnieniom.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Nav(if (st.trainer) "■" else "▶", true) {
+                    if (st.trainer) vm.stopTrainer() else vm.startTrainer(trainBeat.toDouble())
+                }
+                Slider(
+                    value = trainBeat,
+                    onValueChange = {
+                        trainBeat = (Math.round(it * 20.0) / 20.0).toFloat()
+                        vm.setTrainerBeat(trainBeat.toDouble())
+                    },
+                    valueRange = 0.5f..12f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = pal.accent, activeTrackColor = pal.accent, inactiveTrackColor = pal.pill
+                    ),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                )
+                Text(String.format(PL, "%.2f", trainBeat), color = pal.text, fontSize = 20.sp)
+            }
 
             // Tercje kontrolne dostępne dopiero w tym kroku.
             for (t in thirds) {
