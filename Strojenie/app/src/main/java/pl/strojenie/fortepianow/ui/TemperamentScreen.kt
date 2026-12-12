@@ -86,7 +86,8 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
         } + GuideStep(52, 64, null, 0.0, e3q)
     }
     var idx by remember { mutableIntStateOf(0) }
-    val step = steps[idx]
+    val onChecks = idx == steps.size          // ostatnia strona: kontrola ciągu tercji wielkich
+    val step = steps[idx.coerceAtMost(steps.size - 1)]
 
     /** Cel dźwięku wg temperacji (Hz); dla E3 z krzywej strojenia (oktawa wg reguły). */
     fun planHz(m: Int): Double = if (m in TemperamentPlan.FIRST..TemperamentPlan.LAST) plan[m - TemperamentPlan.FIRST] else tuning.targetHz(m)
@@ -126,6 +127,18 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
         it.lower in tunedNow && it.upper in tunedNow && !(it.lower in tunedBefore && it.upper in tunedBefore)
     }
 
+    // Strona kontrolna: wszystkie tercje wielkie F3-A3 ... C#4-F4 i przyrosty dudnień między kolejnymi.
+    class CheckRow(val name: String, val target: Double, val got: Double, val seen: Boolean)
+    val rows = TemperamentPlan.THIRDS.map { t ->
+        val seen = st.f0Seen[t.lower] != null && st.f0Seen[t.upper] != null
+        val fl = st.f0Seen[t.lower] ?: planHz(t.lower)
+        val fu = st.f0Seen[t.upper] ?: planHz(t.upper)
+        CheckRow("${noteLabel(t.lower)} – ${noteLabel(t.upper)}", t.beats,
+            TemperamentPlan.beat(t.kind, fl, bOf(t.lower), fu, bOf(t.upper)), seen)
+    }
+    val deltas = rows.zipWithNext { a, b -> b.got - a.got }
+    val meanDelta = if (deltas.isEmpty()) 0.0 else deltas.average()
+
     Column(Modifier.fillMaxSize().background(pal.bg)) {
         Box(
             Modifier.fillMaxWidth().background(pal.bar)
@@ -133,14 +146,37 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(IconType.BACK, active = false, onClick = onBack)
-                Text("${idx + 1}/${steps.size}", color = pal.dim, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp).weight(1f))
+                Text("${idx + 1}/${steps.size + 1}", color = pal.dim, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp).weight(1f))
                 Nav("‹", idx > 0) { idx-- }
                 Spacer(Modifier.size(8.dp))
-                Nav("›", idx < steps.size - 1) { idx++ }
+                Nav("›", idx < steps.size) { idx++ }
             }
         }
 
-        Column(
+        if (onChecks) Column(
+            Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rows.forEachIndexed { i, row ->
+                val d = if (i > 0) deltas[i - 1] else null
+                val bothSeen = i > 0 && row.seen && rows[i - 1].seen
+                val uneven = d != null && bothSeen && abs(d - meanDelta) > 0.35
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.name, color = pal.text, fontSize = 18.sp, modifier = Modifier.weight(1.3f))
+                    Text(bt(row.target), color = pal.dim, fontSize = 18.sp, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
+                    Text(
+                        bt(row.got),
+                        color = if (!row.seen) pal.dim.copy(alpha = 0.6f) else if (abs(row.got - row.target) <= 0.3) green else pal.needle,
+                        fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.weight(0.8f)
+                    )
+                    Text(
+                        if (d != null) String.format(PL, "%+.2f", d) else "",
+                        color = if (uneven) pal.needle else pal.dim, fontSize = 16.sp, textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+            }
+        } else Column(
             Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally

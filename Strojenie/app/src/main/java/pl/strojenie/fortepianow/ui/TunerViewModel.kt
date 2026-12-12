@@ -35,7 +35,7 @@ data class TunerState(
     val theme: ThemeMode = ThemeMode.AUTO,
     val skin: Skin = Skin.TURKUS,
     val measuring: Boolean = true,      // true: aplikacja zbiera pomiary B do krzywej (wyłączone po "Zastosuj")
-    val f0Seen: Map<Int, Double> = emptyMap(),   // ostatnio zmierzone f0 dźwięków temperacji (MIDI 52..64)
+    val f0Seen: Map<Int, Double> = emptyMap(),   // ostatnio zmierzone f0 dźwięków temperacji (MIDI 52..65)
     val measureMidi: Int = 0,           // klawisz mierzony do krzywej B (0 = żaden)
     val measureDone: Boolean = false,   // true: pomiar B tego klawisza zapisany
     val listening: Boolean = false,
@@ -287,7 +287,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         if (r.quality == Quality.GOOD && !noisy) {
             lastGood = r
             lastGoodAt = now
-            if (!r.stale && r.midi in 52..64) {
+            if (!r.stale && r.midi in 52..65) {
                 val f = targetFor(r.midi) * Math.pow(2.0, r.cents / 1200.0)
                 _state.update { it.copy(f0Seen = it.f0Seen + (r.midi to f)) }
             }

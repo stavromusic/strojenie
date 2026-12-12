@@ -49,6 +49,7 @@ object TemperamentPlan {
         Step(7, Kind.THIRD_WIDE, 58, 62, null, 8.8),
         Step(8, Kind.THIRD_WIDE, 59, 63, null, 9.3),
         Step(9, Kind.THIRD_WIDE, 60, 64, null, 9.8),
+        Step(10, Kind.THIRD_WIDE, 61, 65, null, 10.5),   // C#4-F4: przedłużenie ciągu tercji ze schematu użytkownika
     )
 
     const val FIRST = 53      // F3
