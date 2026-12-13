@@ -157,6 +157,9 @@ class SpectrumSlice(
     val peakCents: Double
 )
 
+/** Poziom mikrofonu w dBFS: bieżący sygnał, szum mikrofonu i próg, od którego uderzenie jest uznawane za dźwięk. */
+data class MicLevel(val signalDb: Float = -120f, val floorDb: Float = -120f, val gateDb: Float = -120f)
+
 enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
 
 /**
@@ -180,13 +183,45 @@ class TuningSession(private val capture: AudioSource) {
         private const val SURE_SCORE = 1.6
         private const val STRONG_ONSET = 5.0
         private const val SURE_MARGIN = 0.5
-        /** Najcichsze uderzenie, które uznajemy za nutę (RMS bloku ~23 ms): cichsze to rozmowa, telewizor, stuki. */
-        private const val ONSET_MIN_RMS = 0.008
-        /** Uderzenie cichsze niż ta część typowego poziomu dotychczasowych nut też jest pomijane. */
-        private const val ONSET_MIN_REL = 0.06
+        /** Uderzenie musi być głośniejsze od szumu mikrofonu co najmniej tyle razy (RMS bloku ~23 ms). */
+        private const val ONSET_NOISE_MARGIN = 6.0
+        /** Uderzenie cichsze niż ta część typowego poziomu dotychczasowych nut jest pomijane. */
+        private const val ONSET_MIN_REL = 0.03
         /** Największy dopuszczalny dryf częstotliwości alikwotu między dwiema połówkami okna (ct). */
         const val MAX_DRIFT_CENTS = 6.0
         private const val MIN_PARTIALS_MID = 6
+    }
+
+    /**
+     * Poziom szumu mikrofonu: 20. percentyl RMS bloków z ostatnich kilku sekund. Mikrofon w trybie bez
+     * obróbki jest dużo cichszy niż nagranie z aparatu, więc żadnych stałych progów głośności nie ma,
+     * wszystko liczone jest względem szumu tego konkretnego mikrofonu.
+     */
+    private fun noiseFloor(): Double {
+        val n = min(capture.availableSamples, MicCapture.RING)
+        if (n < 4 * ONSET_BLOCK) return 0.0
+        val h = capture.latestWindow(n)
+        val count = h.size / ONSET_BLOCK
+        val r = DoubleArray(count) { k ->
+            var sum = 0.0
+            for (i in k * ONSET_BLOCK until (k + 1) * ONSET_BLOCK) sum += h[i] * h[i]
+            sqrt(sum / ONSET_BLOCK)
+        }
+        r.sort()
+        return max(r[count / 5], 1e-5)
+    }
+
+    /** Poziom mikrofonu do wskaźnika: RMS ostatnich ~46 ms, szum mikrofonu i próg wykrywania uderzenia. */
+    fun micLevel(): MicLevel {
+        if (capture.availableSamples < 2048) return MicLevel()
+        val h = capture.latestWindow(2048)
+        var sum = 0.0
+        for (v in h) sum += v * v
+        val rms = sqrt(sum / h.size)
+        val floor = noiseFloor()
+        val gate = max(ONSET_NOISE_MARGIN * floor, ONSET_MIN_REL * typicalOnset)
+        fun db(x: Double) = (20.0 * kotlin.math.log10(max(x, 1e-6))).toFloat()
+        return MicLevel(db(rms), db(max(floor, 1e-5)), db(max(gate, 1e-5)))
     }
 
     /** Okno analizy: [cur] od ostatniego uderzenia, [pre] to dźwięk tuż przed nim (do odjęcia dźwięku wybrzmiewającego). */
@@ -219,7 +254,7 @@ class TuningSession(private val capture: AudioSource) {
         var level = 0.0
         for (k in onset until min(count, onset + 4)) if (rms[k] > level) level = rms[k]
         // Zbyt ciche narastanie (mowa, telewizor, szmer w pokoju) nie jest uderzeniem klawisza.
-        if (level < max(ONSET_MIN_RMS, ONSET_MIN_REL * typicalOnset)) return Windows(full, null, false)
+        if (level < max(ONSET_NOISE_MARGIN * noiseFloor(), ONSET_MIN_REL * typicalOnset)) return Windows(full, null, false)
         val start = (onset - 1) * ONSET_BLOCK
         val cur = if (full.size - start < MIN_WINDOW) full.copyOfRange(full.size - MIN_WINDOW, full.size)
         else full.copyOfRange(start, full.size)

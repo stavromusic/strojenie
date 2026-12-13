@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlin.math.max
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -72,6 +73,18 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         )
     )
     val state: StateFlow<TunerState> = _state
+
+    private val _level = MutableStateFlow(pl.strojenie.fortepianow.engine.MicLevel())
+    /** Poziom mikrofonu odświeżany ~20 razy na sekundę (osobno, by nie przerysowywać całego ekranu). */
+    val level: StateFlow<pl.strojenie.fortepianow.engine.MicLevel> = _level
+
+    /** Szybkie opadanie wskaźnika: wzrost natychmiast, spadek stopniowo (jak w mierniku). */
+    private fun updateLevel() {
+        val m = session?.micLevel() ?: return
+        val prev = _level.value
+        val sig = if (m.signalDb > prev.signalDb) m.signalDb else prev.signalDb - 4f
+        _level.value = m.copy(signalDb = max(sig, m.signalDb))
+    }
 
     @Volatile private var targets = DoubleArray(88) { Pitch.midiToHz(21 + it, _state.value.a4) }
     private val bArr = DoubleArray(88) { BProfile.defaultB(21 + it) }
@@ -343,12 +356,13 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 val s = _state.value
                 if (s.frozen || s.tone || s.trainer) {
-                    delay(150)
+                    updateLevel()
+                    delay(50)
                     continue
                 }
                 val r = session?.pollAuto(s.lockedMidi, targets, bArr, 20.0)
                 if (r != null) onReading(r)
-                delay(200)
+                repeat(4) { updateLevel(); delay(50) }
             }
         }
     }
