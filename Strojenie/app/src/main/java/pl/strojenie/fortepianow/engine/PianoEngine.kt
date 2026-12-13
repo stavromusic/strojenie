@@ -279,16 +279,24 @@ object InharmonicityAnalyzer {
     }
 }
 
-/** Stabilizacja odczytu: mediana z ostatnich N pomiarów + odrzucanie wartości odstających. */
-class ReadingSmoother(private val size: Int = 7) {
+/**
+ * Stabilizacja odczytu: mediana z ostatnich [size] pomiarów (odrzuca pojedyncze odstające wartości),
+ * a następnie wygładzanie wykładnicze [alpha]. Sama mediana z wielu próbek zwraca wartości "schodkowo"
+ * i spóźnia się o ponad sekundę, więc drobne ruchy kołka (ułamki centa) były słabo widoczne.
+ */
+class ReadingSmoother(private val size: Int = 3, private val alpha: Double = 0.6) {
     private val buf = ArrayDeque<Double>()
+    private var ema: Double? = null
     fun add(v: Double): Double {
         buf.addLast(v)
         if (buf.size > size) buf.removeFirst()
         val s = buf.sorted()
-        return s[s.size / 2]
+        val med = s[s.size / 2]
+        val e = ema?.let { it + alpha * (med - it) } ?: med
+        ema = e
+        return e
     }
-    fun reset() = buf.clear()
+    fun reset() { buf.clear(); ema = null }
 }
 
 /** Dudnienia: częstotliwość dudnień (Hz) między dwoma strunami / alikwotami. */

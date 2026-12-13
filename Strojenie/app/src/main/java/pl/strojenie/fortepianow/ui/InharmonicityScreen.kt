@@ -381,8 +381,8 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
         Box(Modifier.fillMaxWidth().background(pal.keyGap)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
             KeyboardView(
-                activeMidi = sel, locked = false, dimmed = false, fitAll = true,
-                visibleKeys = if (landscape) 36f else KeyLayout.WHITE_COUNT.toFloat(),
+                activeMidi = sel, locked = false, dimmed = false, fitAll = landscape,
+                visibleKeys = 36f,
                 measureMidi = st.measureMidi, measureDone = st.measureDone,
                 onTapKey = { sel = it },
                 modifier = Modifier.fillMaxWidth().height(72.dp)

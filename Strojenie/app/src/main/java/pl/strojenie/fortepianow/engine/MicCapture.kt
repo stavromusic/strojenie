@@ -164,7 +164,7 @@ enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
  * Wywołuj poll() cyklicznie (np. co 200-300 ms) z wątku roboczego, nie z UI.
  */
 class TuningSession(private val capture: AudioSource) {
-    private val smoother = ReadingSmoother(7)
+    private val smoother = ReadingSmoother(3, 0.6)
 
     /** Poprawka zegara próbkowania mikrofonu (kalibracja do wzorca 440 Hz); 1.0 = brak poprawki. */
     @Volatile var clockCorrection: Double = 1.0
@@ -345,9 +345,14 @@ class TuningSession(private val capture: AudioSource) {
                     det = NoteDetector.detect(spec, targetsHz, bs, rawMedian)
                 }
                 lastDebug += " det=${det?.midi}/${det?.score}"
-                if (det == null) return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
+                if (det == null) {
+                    // Dudnienia strun chóru i drgania amplitudy bywają wzięte za uderzenie. Gdy w widmie nie ma
+                    // nowej nuty, grana nuta trwa: zostaje bieżący klawisz (inaczej stroboskop co chwilę gasł).
+                    if (current != null) midi = current
+                    else return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
+                } else {
                 // Niska nuta o słabym wyniku i słabym ataku to zwykle stuk klawisza lub dłoni, nie struna.
-                if (det.midi < 57 && (det.score < 2.5 || w.strength < STRONG_ONSET)) {
+                if (det.midi < 57 && det.midi != current && (det.score < 2.5 || w.strength < STRONG_ONSET)) {
                     return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
                 }
                 // Pewne rozpoznanie (wysoki wynik albo wyraźna przewaga) przyjmujemy od razu: dyszkant
@@ -361,6 +366,7 @@ class TuningSession(private val capture: AudioSource) {
                 } else {
                     pending = det.midi       // nowy klawisz musi się potwierdzić w kolejnym odczycie
                     return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current)
+                }
                 }
             }
         }

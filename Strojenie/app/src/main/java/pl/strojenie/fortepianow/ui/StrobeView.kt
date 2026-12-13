@@ -55,14 +55,14 @@ class StrobeScale(
     companion object {
         // Szeroki ekran (poziomo): pełny zestaw opisów.
         val WIDE = StrobeScale(
-            listOf(0f to 0f, 1f to .062f, 5f to .186f, 10f to .289f, 20f to .447f, 30f to .566f,
-                50f to .705f, 100f to .83f, 200f to 1f),
+            listOf(0f to 0f, 1f to .10f, 2f to .17f, 5f to .27f, 10f to .38f, 20f to .50f, 30f to .60f,
+                50f to .73f, 100f to .86f, 200f to 1f),
             listOf(1f, 5f, 10f, 20f, 30f, 50f, 100f),
             listOf(1f, 2f, 3f, 4f, 5f, 7f, 10f, 15f, 20f, 30f, 40f, 50f, 70f, 100f)
         )
         // Wąski ekran (pionowo): rzadsze opisy.
         val NARROW = StrobeScale(
-            listOf(0f to 0f, 5f to .255f, 20f to .503f, 100f to .886f, 200f to 1f),
+            listOf(0f to 0f, 1f to .10f, 2f to .17f, 5f to .30f, 10f to .42f, 20f to .55f, 50f to .72f, 100f to .88f, 200f to 1f),
             listOf(5f, 20f, 100f),
             listOf(1f, 2f, 3f, 4f, 5f, 10f, 15f, 20f, 30f, 50f, 70f, 100f)
         )
@@ -73,6 +73,17 @@ class StrobeScale(
             listOf(0.5f, 1f, 1.5f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f)
         )
     }
+}
+
+/**
+ * Prędkość pasm (okresów na sekundę) dla odchylenia [c] ct. Przy małych odchyleniach (ułamki centa)
+ * pasma muszą być wyraźnie ruchome, więc prędkość rośnie szybko do 5 ct (2 okresy/s), a dalej już
+ * powoli i nie przekracza 3 okresów/s (szybsze migotanie męczy oczy).
+ */
+internal fun bandSpeed(c: Float): Float {
+    val a = abs(c)
+    val v = if (a <= 5f) 0.4f * a else (2f + 0.04f * (a - 5f)).coerceAtMost(3f)
+    return if (c < 0f) -v else v
 }
 
 /**
@@ -106,7 +117,7 @@ fun StrobeView(
                 if (c != null) {
                     val cc = c.toFloat().coerceIn(-200f, 200f)
                     shown += (cc - shown) * (1f - exp(-dt * 14f))
-                    if (!isStale) phase += cc.coerceIn(-30f, 30f) * 0.05f * dt
+                    if (!isStale) phase += bandSpeed(cc) * dt
                 }
             }
         }
