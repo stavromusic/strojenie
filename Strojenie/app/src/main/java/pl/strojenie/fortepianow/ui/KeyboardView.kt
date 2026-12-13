@@ -8,12 +8,18 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -35,6 +41,12 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/** Stała szerokość białego klawisza w układzie pionowym (dp). */
+private const val FIXED_KEY_DP = 30f
+
+/** Układ poziomy: domyślnie widać tyle białych klawiszy (ok. pięć i pół oktawy), reszta po przesunięciu lub oddaleniu. */
+private const val LANDSCAPE_VISIBLE_KEYS = 36f
 
 /** Układ klawiatury 88 klawiszy (A0 = MIDI 21 … C8 = MIDI 108). */
 object KeyLayout {
@@ -67,7 +79,9 @@ object KeyLayout {
  * Klawiatura rysowana w pikselach: granice klawiszy zaokrąglone do pełnych pikseli, więc krawędzie są
  * ostre przy każdej skali. Przeciągnięcie przesuwa, szczypanie skaluje; dotknięcie klawisza go blokuje.
  *
- * @param fitAll true: na starcie cała klawiatura mieści się w szerokości (tryb poziomy).
+ * @param fitAll true (układ poziomy): na starcie widać ok. 36 białych klawiszy, szczypanie skaluje, przeciągnięcie przesuwa.
+ *        false (układ pionowy): klawisze mają stałą szerokość [FIXED_KEY_DP], klawiaturę można tylko
+ *        przesuwać palcem w lewo i w prawo (z rozpędem) i sama podąża za granym dźwiękiem.
  */
 @Composable
 fun KeyboardView(
@@ -77,6 +91,7 @@ fun KeyboardView(
     fitAll: Boolean,
     measureMidi: Int = 0,           // klawisz mierzony do krzywej B: miga na czerwono
     measureDone: Boolean = false,   // true: pomiar zapisany, klawisz świeci na zielono
+    visibleKeys: Float = LANDSCAPE_VISIBLE_KEYS,   // ile białych klawiszy widać na starcie (tryb szczypania)
     onTapKey: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -85,33 +100,52 @@ fun KeyboardView(
     val measurer = rememberTextMeasurer()
     // Stan niezależny od rozmiaru widoku: ile białych klawiszy widać i które jest pierwsze od lewej
     // (w jednostkach białych klawiszy). Szerokość klawisza i przesunięcie liczone są przy rysowaniu.
-    var vis by remember(fitAll) { mutableFloatStateOf(if (fitAll) KeyLayout.WHITE_COUNT.toFloat() else 10f) }
+    var vis by remember(fitAll) { mutableFloatStateOf(if (fitAll) visibleKeys else 10f) }
     var left by remember(fitAll) {
         mutableFloatStateOf(
-            if (fitAll) 0f else (KeyLayout.whiteIndex(60) - 5f).coerceIn(0f, KeyLayout.WHITE_COUNT - 10f)
+            if (fitAll) (KeyLayout.whiteIndex(60) - visibleKeys / 2f).coerceIn(0f, KeyLayout.WHITE_COUNT - visibleKeys) else (KeyLayout.whiteIndex(60) - 5f).coerceIn(0f, KeyLayout.WHITE_COUNT - 10f)
         )
     }
     val tap by rememberUpdatedState(onTapKey)
+    val fixed = !fitAll
+    val fixedW = FIXED_KEY_DP * dens
+    var widthPx by remember { mutableIntStateOf(0) }
+    var placed by remember(fitAll) { mutableStateOf(false) }
+    /** Ile białych klawiszy mieści się w widoku (przy stałej szerokości klawisza wynika z szerokości widoku). */
+    fun visNow(): Float = if (fixed) (widthPx / fixedW).coerceAtLeast(1f) else vis
+    val scrollState = rememberScrollableState { d ->
+        val newLeft = (left - d / fixedW).coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - visNow()))
+        val used = (left - newLeft) * fixedW
+        left = newLeft
+        used
+    }
     val blink by rememberInfiniteTransition(label = "pomiar").animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "miganie"
     )
 
     // Klawisz rozpoznany poza widocznym fragmentem: płynne przesunięcie, by był na środku.
-    LaunchedEffect(activeMidi) {
-        if (activeMidi in KeyLayout.FIRST..KeyLayout.LAST) {
-            val k = KeyLayout.whiteIndex(activeMidi).toFloat()
-            if (k < left + 1.5f || k + 1f > left + vis - 1.5f) {
-                val to = (k + 0.5f - vis / 2f).coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - vis))
-                animate(left, to, animationSpec = androidx.compose.animation.core.tween(280)) { v, _ -> left = v }
-            }
+    LaunchedEffect(activeMidi, widthPx, fixed) {
+        if (widthPx <= 0) return@LaunchedEffect
+        val v = visNow()
+        val key = if (activeMidi in KeyLayout.FIRST..KeyLayout.LAST) activeMidi else if (!placed) 60 else return@LaunchedEffect
+        val k = KeyLayout.whiteIndex(key).toFloat()
+        val to = (k + 0.5f - v / 2f).coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - v))
+        if (!placed) {
+            // Pierwsze ustawienie: od razu na grany klawisz (albo na środkowe C), bez animacji.
+            left = to; placed = true
+        } else if (k < left + 1.5f || k + 1f > left + v - 1.5f) {
+            animate(left, to, animationSpec = androidx.compose.animation.core.tween(280)) { x, _ -> left = x }
         }
     }
 
     Canvas(
         modifier
             .clipToBounds()
-            .pointerInput(Unit) {
+            .onSizeChanged { widthPx = it.width }
+            .then(if (fixed) Modifier.scrollable(scrollState, Orientation.Horizontal) else Modifier)
+            .pointerInput(fixed) {
+                if (fixed) return@pointerInput
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val wd = size.width.toFloat()
                     if (wd > 0f) {
@@ -127,7 +161,7 @@ fun KeyboardView(
             }
             .pointerInput(Unit) {
                 detectTapGestures { p ->
-                    val whiteW = size.width / vis
+                    val whiteW = if (fixed) fixedW else size.width / vis
                     val scroll = left * whiteW
                     if (whiteW <= 0f) return@detectTapGestures
                     val h = size.height.toFloat()
@@ -154,7 +188,7 @@ fun KeyboardView(
             }
     ) {
         if (size.width <= 0f) return@Canvas
-        val w = size.width / vis
+        val w = if (fixed) fixedW else size.width / vis
         val scroll = left * w
         val H = size.height
         val onePx = 1f

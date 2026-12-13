@@ -25,15 +25,63 @@ class BCurve private constructor(
     val fitted: Boolean,
     /** Średnie względne odchylenie dopasowania (w skali ln) - miara jakości; 0 przy modelu awaryjnym. */
     val rmsLn: Double,
+    /** Klawisz, od którego zaczynają się struny gładkie (przejście z owijanych): B skacze tu w górę. */
+    val breakMidi: Int? = null,
+    private val lower: BCurve? = null,
 ) {
-    fun b(midi: Int): Double =
-        if (fitted) p * exp(a * (midi - 60)) + q * exp(-b * (midi - 60))
+    fun b(midi: Int): Double {
+        val low = lower
+        if (low != null && breakMidi != null && midi < breakMidi) return low.b(midi)
+        return if (fitted) p * exp(a * (midi - 60)) + q * exp(-b * (midi - 60))
         else BProfile.defaultB(midi) * scale
+    }
+
+    private fun withBreak(low: BCurve, at: Int) = BCurve(p, q, a, b, scale, fitted, rmsLn, at, low)
 
     companion object {
         const val MIN_POINTS = 5
 
+        /** Najmniejszy skok B (w ln) między sąsiednimi półtonami uznawany za przejście owijane/gładkie (~x1,5). */
+        private const val STEP_LN = 0.4
+        private const val BREAK_FROM = 36
+        private const val BREAK_TO = 66
+
+        private fun medianLn(v: List<Double>): Double {
+            val s = v.map { ln(it) }.sorted()
+            return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
+        }
+
+        /**
+         * Przejście ze strun owijanych na gładkie (np. H2 w małym fortepianie): B skacze w górę między
+         * dwoma sąsiednimi półtonami i pozostaje na nowym poziomie. Gładka krzywa nie potrafi
+         * odwzorować skoku, więc dopasowujemy osobno część niższą i wyższą. Skok musi być potwierdzony
+         * przynajmniej dwoma pomiarami po obu stronach i największy w zakresie C2..F#4.
+         * @return pierwszy klawisz części gładkiej albo null
+         */
+        fun detectBreak(measured: Map<Int, Double>): Int? {
+            var best: Int? = null
+            var bestStep = STEP_LN
+            for (k in BREAK_FROM until BREAK_TO) {
+                val bl = measured[k] ?: continue
+                val bh = measured[k + 1] ?: continue
+                if (bl <= 0.0 || bh <= 0.0) continue
+                val below = (k - 2..k).mapNotNull { measured[it] }.filter { it > 0 }
+                val above = (k + 1..k + 3).mapNotNull { measured[it] }.filter { it > 0 }
+                if (below.size < 2 || above.size < 2) continue
+                val step = medianLn(above) - medianLn(below)
+                if (step > bestStep && ln(bh / bl) > STEP_LN) { bestStep = step; best = k + 1 }
+            }
+            return best
+        }
+
         fun fit(measured: Map<Int, Double>): BCurve {
+            val brk = detectBreak(measured)
+            if (brk == null) return fitCore(measured)
+            val low = fitCore(measured.filterKeys { it < brk })
+            return fitCore(measured.filterKeys { it >= brk }).withBreak(low, brk)
+        }
+
+        private fun fitCore(measured: Map<Int, Double>): BCurve {
             val pts = measured.filter { it.value > 0 && it.key in 21..108 }.toList()
             if (pts.size < MIN_POINTS) {
                 val ratios = pts.map { it.second / BProfile.defaultB(it.first) }.sorted()

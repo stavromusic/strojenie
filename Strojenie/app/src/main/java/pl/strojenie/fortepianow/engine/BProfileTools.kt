@@ -55,27 +55,40 @@ class StableBCollector(
 data class BOutlier(val midi: Int, val lnDeviation: Double)
 
 /**
- * Wykrywa klawisze, których współczynnik B odbiega od mediany czterech najbliższych sąsiadów
- * (po dwóch z każdej strony) o więcej niż [threshold] w skali logarytmicznej (0,35 ~ +-42%).
+ * Wykrywa klawisze, których współczynnik B odbiega od sąsiadów.
  *
- * Uwaga: to jest sygnał "sprawdź", a nie dowód błędu. Odchylenie może być prawdziwą cechą
- * instrumentu (np. przejście od strun owijanych do gładkich) albo błędem pomiaru.
- * Wykrywa dobrze duże błędy (>= ok. x1,5); umiarkowane (x1,2-x1,3) zwykle nie.
+ * Sąsiedzi to do dwóch zmierzonych klawiszy z każdej strony, nie dalej niż [REACH] półtonów.
+ * Klawisz jest odstający, gdy odbiega od mediany sąsiadów po OBU stronach w tę samą stronę o więcej
+ * niż [threshold] (skala logarytmiczna, 0,35 ~ +-42%). Dzięki temu prawdziwy skok B, np. przy
+ * przejściu ze strun owijanych na gładkie (nowy poziom trzyma się też po drugiej stronie), nie jest
+ * błędem. Gdy zmierzono dopiero jedną stronę (koniec serii), alarm dają tylko duże odchylenia
+ * ([EDGE_THRESHOLD], ok. x2,2), bo skoku nie da się jeszcze odróżnić od błędu.
+ *
+ * Uwaga: to jest sygnał "sprawdź", a nie dowód błędu.
  */
 object BOutlierDetector {
     const val THRESHOLD = 0.35
+    const val EDGE_THRESHOLD = 0.8
+    const val REACH = 4
 
     fun find(measured: Map<Int, Double>, threshold: Double = THRESHOLD): List<BOutlier> {
         val keys = measured.filter { it.value > 0 }.keys.sorted()
         val ln = keys.associateWith { ln(measured.getValue(it)) }
         val out = ArrayList<BOutlier>()
-        for ((i, m) in keys.withIndex()) {
-            val neighbors = listOf(i - 2, i - 1, i + 1, i + 2)
-                .filter { it in keys.indices }
-                .map { ln.getValue(keys[it]) }
-            if (neighbors.size < 3) continue
-            val dev = ln.getValue(m) - median(neighbors)
-            if (abs(dev) > threshold) out += BOutlier(m, dev)
+        for (m in keys) {
+            val below = keys.filter { it < m && m - it <= REACH }.takeLast(2).map { ln.getValue(it) }
+            val above = keys.filter { it > m && it - m <= REACH }.take(2).map { ln.getValue(it) }
+            val own = ln.getValue(m)
+            val devLow = if (below.isNotEmpty()) own - median(below) else null
+            val devHigh = if (above.isNotEmpty()) own - median(above) else null
+            val flagged = when {
+                devLow != null && devHigh != null ->
+                    (devLow > threshold && devHigh > threshold) || (devLow < -threshold && devHigh < -threshold)
+                devLow != null && below.size >= 2 -> abs(devLow) > EDGE_THRESHOLD
+                devHigh != null && above.size >= 2 -> abs(devHigh) > EDGE_THRESHOLD
+                else -> false
+            }
+            if (flagged) out += BOutlier(m, ((devLow ?: 0.0) + (devHigh ?: 0.0)) / (if (devLow != null && devHigh != null) 2 else 1))
         }
         return out
     }

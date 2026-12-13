@@ -379,7 +379,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(f0Seen = it.f0Seen + (r.midi to f)) }
             }
             // Zapis B tylko z pomiaru z co najmniej 4 alikwotów i tylko po kilku zgodnych odczytach.
-            if (_state.value.measuring && !r.stale && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
+            if (_state.value.measuring && !r.stale && r.settled && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
                 if (r.midi != collectMidi) {
                     bCollector.reset(); collectMidi = r.midi
                     // Nowy dźwięk: poprzedni klawisz wraca do zwykłego koloru, nowy zaczyna migać na czerwono.
