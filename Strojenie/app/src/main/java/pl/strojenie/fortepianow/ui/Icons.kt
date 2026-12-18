@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH, TEMPER, EXPORT, IMPORT }
+enum class IconType { FREEZE, SPEAKER, LOCK, LOCK_OPEN, MORE, STROBE, INHARM, BACK, TRASH, TEMPER, EXPORT, IMPORT, HARMONICS }
 
 /** Ikona rysowana w kwadracie [s] px od punktu (x0, y0); kreska ma stałą grubość w px. */
 private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Float, s: Float, w: Float) {
@@ -79,6 +79,15 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
             for (k in floatArrayOf(0.26f, 0.38f, 0.62f, 0.74f)) {
                 drawLine(color, Offset(px(k), py(0.26f)), Offset(px(k), py(0.40f)), w * 0.8f, StrokeCap.Round)
                 drawLine(color, Offset(px(k), py(0.74f)), Offset(px(k), py(0.60f)), w * 0.8f, StrokeCap.Round)
+            }
+        }
+        IconType.HARMONICS -> {
+            // Oś i malejące słupki harmonicznych.
+            drawLine(color, Offset(px(0.12f), py(0.86f)), Offset(px(0.90f), py(0.86f)), w, StrokeCap.Round)
+            val hs = floatArrayOf(0.70f, 0.52f, 0.60f, 0.38f, 0.26f)
+            for (i in hs.indices) {
+                val x = px(0.20f + i * 0.16f)
+                drawLine(color, Offset(x, py(0.86f)), Offset(x, py(0.86f - hs[i])), w * 1.3f, StrokeCap.Round)
             }
         }
         IconType.INHARM -> {

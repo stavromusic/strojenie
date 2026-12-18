@@ -111,6 +111,8 @@ fun MainScreen(vm: TunerViewModel) {
     var screen by remember { mutableStateOf(0) }   // 0 = strojenie, 1 = nieharmoniczność
     // Stroboskop: pasma włączone/wyłączone (zostaje sama kreska) i powiększenie skali w poziomie.
     var strobeBands by remember { mutableStateOf(true) }
+    var harmonics by remember { mutableStateOf(false) }
+    val keyGeom = remember { KeyGeom() }
     var strobeZoom by remember { mutableStateOf(1f) }
 
     CompositionLocalProvider(LocalPalette provides pal) {
@@ -143,6 +145,7 @@ fun MainScreen(vm: TunerViewModel) {
                                 if (st.lockedMidi != null) vm.unlock()
                             }
                             IconButton(IconType.STROBE, active = !strobeBands) { strobeBands = !strobeBands }
+                            IconButton(IconType.HARMONICS, active = harmonics) { harmonics = !harmonics }
                             IconButton(IconType.FREEZE, active = st.frozen) { vm.toggleFreeze() }
                             IconButton(IconType.SPEAKER, active = st.tone) { vm.toggleTone() }
                         }
@@ -181,16 +184,23 @@ fun MainScreen(vm: TunerViewModel) {
                 }
 
                 // ----- Widmo -----
-                Box(side.weight(1f).fillMaxWidth().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
-                    SpectrumPanel(
-                        slice = if (good) r!!.slice else null, stale = stale, hint = hint,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    LevelMeter(
-                        levelFlow = vm.level,
-                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 3.dp, top = 6.dp, bottom = 6.dp)
-                            .width(7.dp).fillMaxHeight()
-                    )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (harmonics) {
+                        HarmonicsView(
+                            partials = if (good) r!!.partials else emptyList(), stale = stale, geom = keyGeom,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else Box(side.fillMaxSize().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
+                        SpectrumPanel(
+                            slice = if (good) r!!.slice else null, stale = stale, hint = hint,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        LevelMeter(
+                            levelFlow = vm.level,
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 3.dp, top = 6.dp, bottom = 6.dp)
+                                .width(7.dp).fillMaxHeight()
+                        )
+                    }
                 }
 
                 // ----- Klawiatura -----
@@ -198,7 +208,8 @@ fun MainScreen(vm: TunerViewModel) {
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                     KeyboardView(
                         activeMidi = shownMidi, locked = st.lockedMidi != null, dimmed = stale,
-                        fitAll = landscape, onTapKey = { vm.tapKey(it) },
+                        fitAll = landscape || harmonics, visibleKeys = if (harmonics) 52f else LANDSCAPE_VISIBLE_KEYS,
+                        onTapKey = { vm.tapKey(it) }, geom = keyGeom,
                         measureMidi = st.measureMidi, measureDone = st.measureDone,
                         modifier = Modifier.fillMaxWidth().height(if (landscape) KEYBOARD_HEIGHT_LANDSCAPE else KEYBOARD_HEIGHT_PORTRAIT)
                     )

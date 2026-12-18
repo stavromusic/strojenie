@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -48,14 +49,32 @@ import kotlin.math.roundToInt
 private const val FIXED_KEY_DP = 28f
 
 /** Układ poziomy: domyślnie widać tyle białych klawiszy (ok. pięć i pół oktawy), reszta po przesunięciu lub oddaleniu. */
-private const val LANDSCAPE_VISIBLE_KEYS = 36f
+internal const val LANDSCAPE_VISIBLE_KEYS = 36f
 
 /** Wysokość klawiatury w układzie pionowym (klawisz 28 dp x 128 dp, proporcje jak we wzorcu) i poziomym. */
 val KEYBOARD_HEIGHT_PORTRAIT = 128.dp
 val KEYBOARD_HEIGHT_LANDSCAPE = 96.dp
 
+/** Położenie klawiatury na ekranie (dla widoku harmonicznych): pierwszy widoczny biały klawisz i jego szerokość w px. */
+class KeyGeom {
+    var left by mutableFloatStateOf(0f)
+    var whiteW by mutableFloatStateOf(1f)
+}
+
 /** Układ klawiatury 88 klawiszy (A0 = MIDI 21 … C8 = MIDI 108). */
 object KeyLayout {
+    /** Środek klawisza w jednostkach szerokości białego klawisza. */
+    fun center(midi: Int): Float =
+        if (!isBlack(midi)) whiteIndex(midi) + 0.5f else whiteIndex(midi) + 1f + blackShift(midi)
+
+    /** Położenie ciągłej wysokości dźwięku [midiF] (np. 72,3) w jednostkach białego klawisza; null poza klawiaturą. */
+    fun xOf(midiF: Double): Float? {
+        if (midiF < FIRST - 0.5 || midiF > LAST + 0.5) return null
+        val m0 = floor(midiF).toInt().coerceIn(FIRST, LAST - 1)
+        val fr = (midiF - m0).toFloat()
+        return center(m0) + (center(m0 + 1) - center(m0)) * fr
+    }
+
     const val FIRST = 21
     const val LAST = 108
     const val WHITE_COUNT = 52
@@ -99,6 +118,7 @@ fun KeyboardView(
     measureDone: Boolean = false,   // true: pomiar zapisany, klawisz świeci na zielono
     visibleKeys: Float = LANDSCAPE_VISIBLE_KEYS,   // ile białych klawiszy widać na starcie (tryb szczypania)
     onTapKey: (Int) -> Unit,
+    geom: KeyGeom? = null,
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
@@ -106,8 +126,8 @@ fun KeyboardView(
     val measurer = rememberTextMeasurer()
     // Stan niezależny od rozmiaru widoku: ile białych klawiszy widać i które jest pierwsze od lewej
     // (w jednostkach białych klawiszy). Szerokość klawisza i przesunięcie liczone są przy rysowaniu.
-    var vis by remember(fitAll) { mutableFloatStateOf(if (fitAll) visibleKeys else 10f) }
-    var left by remember(fitAll) {
+    var vis by remember(fitAll, visibleKeys) { mutableFloatStateOf(if (fitAll) visibleKeys else 10f) }
+    var left by remember(fitAll, visibleKeys) {
         mutableFloatStateOf(
             if (fitAll) (KeyLayout.whiteIndex(60) - visibleKeys / 2f).coerceIn(0f, KeyLayout.WHITE_COUNT - visibleKeys) else (KeyLayout.whiteIndex(60) - 5f).coerceIn(0f, KeyLayout.WHITE_COUNT - 10f)
         )
@@ -116,7 +136,7 @@ fun KeyboardView(
     val fixed = !fitAll
     val fixedW = FIXED_KEY_DP * dens
     var widthPx by remember { mutableIntStateOf(0) }
-    var placed by remember(fitAll) { mutableStateOf(false) }
+    var placed by remember(fitAll, visibleKeys) { mutableStateOf(false) }
     /** Ile białych klawiszy mieści się w widoku (przy stałej szerokości klawisza wynika z szerokości widoku). */
     fun visNow(): Float = if (fixed) (widthPx / fixedW).coerceAtLeast(1f) else vis
     val scrollState = rememberScrollableState { d ->
@@ -124,6 +144,12 @@ fun KeyboardView(
         val used = (left - newLeft) * fixedW
         left = newLeft
         used
+    }
+    if (geom != null) {
+        SideEffect {
+            geom.left = left
+            geom.whiteW = if (fixed) fixedW else if (widthPx > 0) widthPx / vis else 1f
+        }
     }
     val blink by rememberInfiniteTransition(label = "pomiar").animateFloat(
         initialValue = 0f, targetValue = 1f,

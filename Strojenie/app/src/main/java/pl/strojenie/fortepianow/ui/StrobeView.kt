@@ -53,18 +53,19 @@ class StrobeScale(
     val maxCents: Float get() = table[table.size - 2].first
 
     companion object {
-        // Szeroki ekran (poziomo): pełny zestaw opisów.
+        // Szeroki ekran (poziomo): zakres do ±50 ct, opisy 1 5 10 20 30 50 (położenia jak we wzorcu).
         val WIDE = StrobeScale(
-            listOf(0f to 0f, 1f to .10f, 2f to .17f, 5f to .27f, 10f to .38f, 20f to .50f, 30f to .60f,
-                50f to .73f, 100f to .86f, 200f to 1f),
-            listOf(1f, 5f, 10f, 20f, 30f, 50f, 100f),
-            listOf(1f, 2f, 3f, 4f, 5f, 7f, 10f, 15f, 20f, 30f, 40f, 50f, 70f, 100f)
+            listOf(0f to 0f, 1f to .096f, 2f to .165f, 3f to .22f, 5f to .274f, 7f to .35f, 10f to .427f, 15f to .54f,
+                20f to .635f, 30f to .805f, 40f to .91f, 50f to 1f, 100f to 1f),
+            listOf(1f, 5f, 10f, 20f, 30f, 50f),
+            listOf(1f, 2f, 3f, 4f, 5f, 7f, 10f, 15f, 20f, 30f, 40f, 50f)
         )
-        // Wąski ekran (pionowo): rzadsze opisy.
+        // Wąski ekran (pionowo): zakres do ±50 ct, opisy 1 5 20 50.
         val NARROW = StrobeScale(
-            listOf(0f to 0f, 1f to .10f, 2f to .17f, 5f to .30f, 10f to .42f, 20f to .55f, 50f to .72f, 100f to .88f, 200f to 1f),
-            listOf(5f, 20f, 100f),
-            listOf(1f, 2f, 3f, 4f, 5f, 10f, 15f, 20f, 30f, 50f, 70f, 100f)
+            listOf(0f to 0f, 1f to .17f, 2f to .27f, 3f to .34f, 5f to .41f, 10f to .60f, 15f to .69f, 20f to .76f,
+                30f to .87f, 40f to .94f, 50f to 1f, 100f to 1f),
+            listOf(1f, 5f, 20f, 50f),
+            listOf(1f, 2f, 3f, 4f, 5f, 10f, 15f, 20f, 30f, 40f, 50f)
         )
         // Tryb dokładny (dotknięcie paska): zakres do ±10 ct.
         val FINE = StrobeScale(
@@ -74,6 +75,12 @@ class StrobeScale(
         )
     }
 }
+
+/** Wygląd jak we wzorcu: czarne tło, kremowe pasma, jasnoszare opisy (we wszystkich skórkach i trybach). */
+private val STROBE_BG = Color(0xFF0E0E0F)
+private val STROBE_BAR = Color(0xFFCFC7A8)
+private val STROBE_TEXT = Color(0xFFE4E2DA)
+private val STROBE_LINE = Color(0xFF3A3A3C)
 
 /** Prędkość pasm: 7,5 obrotu na minutę na każdy cent odchylenia. */
 internal const val STROBE_RPM_PER_CENT = 7.5f
@@ -120,7 +127,7 @@ fun StrobeView(
                 if (c != null) {
                     val cc = c.toFloat().coerceIn(-200f, 200f)
                     shown += (cc - shown) * (1f - exp(-dt * 14f))
-                    if (!isStale) phase += bandSpeed(cc) * dt
+                    phase += bandSpeed(cc) * dt
                 }
             }
         }
@@ -142,31 +149,36 @@ fun StrobeView(
         val one = 1f
         val hasValue = target != null
 
-        drawRect(pal.strip)
+        drawRect(STROBE_BG)
 
-        // Jasne pasma strobo.
+        // Jasne pasma strobo: wszystkie tej samej grubości i w tych samych odstępach, miękkie brzegi,
+        // między nimi czarne tło (jak we wzorcu). Przesuwają się także po wybrzmieniu dźwięku.
         if (hasValue && bands) {
-            val period = w / 4f
+            val period = if (wide) w / 2.2f else w / 1.8f
             val ph = phase - floor(phase)
-            val bandW = period * 0.5f
-            val alpha = if (isStale) 0.45f else if (pal.dark) 0.85f else 0.9f
-            val band = pal.strobe.copy(alpha = alpha)
-            for (k in -4..4) {
+            val half = period * 0.19f                 // połowa szerokości pasma (całe pasmo ok. 38% okresu)
+            val c0 = STROBE_BAR.copy(alpha = 0f)
+            val c1 = STROBE_BAR.copy(alpha = 0.40f)
+            val c2 = STROBE_BAR.copy(alpha = 0.92f)
+            val kmax = (w / period).toInt() + 2
+            for (k in -kmax..kmax) {
                 val bx = cx + (ph + k) * period
-                if (bx + bandW < 0f || bx - bandW > w) continue
+                if (bx + half < 0f || bx - half > w) continue
                 drawRect(
                     Brush.horizontalGradient(
-                        listOf(Color.Transparent, band, band, Color.Transparent),
-                        startX = bx - bandW, endX = bx + bandW
+                        colorStops = arrayOf(
+                            0f to c0, 0.15f to c1, 0.33f to c2, 0.67f to c2, 0.85f to c1, 1f to c0
+                        ),
+                        startX = bx - half, endX = bx + half
                     ),
-                    topLeft = Offset(bx - bandW, one), size = androidx.compose.ui.geometry.Size(2 * bandW, h - 2 * one)
+                    topLeft = Offset(bx - half, one), size = androidx.compose.ui.geometry.Size(2 * half, h - 2 * one)
                 )
             }
         }
 
         // Ramki górna i dolna (linie 1 px).
-        drawLine(pal.line, Offset(0f, 0.5f), Offset(w, 0.5f), 1f)
-        drawLine(pal.line, Offset(0f, h - 0.5f), Offset(w, h - 0.5f), 1f)
+        drawLine(STROBE_LINE, Offset(0f, 0.5f), Offset(w, 0.5f), 1f)
+        drawLine(STROBE_LINE, Offset(0f, h - 0.5f), Offset(w, h - 0.5f), 1f)
 
         // Podziałka.
         val tickShort = 8.dp.toPx()
@@ -181,25 +193,25 @@ fun StrobeView(
             if (sc.frac(t) * zEff > 1.001f) continue
             for (sgn in intArrayOf(-1, 1)) {
                 val isLabel = sc.labels.contains(t)
-                tickAt(cx + sgn * sc.frac(t) * half, if (isLabel) tickLong else tickShort, pal.text, 1f)
+                tickAt(cx + sgn * sc.frac(t) * half, if (isLabel) tickLong else tickShort, STROBE_TEXT, 1f)
             }
         }
-        tickAt(cx.toFloat(), tickLong * 1.4f, pal.text, 2f)
+        tickAt(cx.toFloat(), tickLong * 1.4f, STROBE_TEXT, 2f)
 
         // Opisy skali.
         val fs = if (h > 70.dp.toPx()) 20.sp else 17.sp
-        val style = TextStyle(fontSize = fs, color = pal.text, fontWeight = FontWeight.Medium)
+        val style = TextStyle(fontSize = fs, color = STROBE_TEXT, fontWeight = FontWeight.Medium)
         fun label(text: String, x: Float, st: TextStyle) {
             val r = measurer.measure(text, st, maxLines = 1, softWrap = false)
             val tl = Offset(x - r.size.width / 2f, (h - r.size.height) / 2f)
             // Obrys w kolorze tła: opisy czytelne także na jasnych pasmach.
-            val halo = measurer.measure(text, st.copy(color = pal.strip), maxLines = 1, softWrap = false)
+            val halo = measurer.measure(text, st.copy(color = STROBE_BG), maxLines = 1, softWrap = false)
             for (dx in intArrayOf(-2, 0, 2)) for (dy in intArrayOf(-2, 0, 2)) {
                 if (dx != 0 || dy != 0) drawText(halo, topLeft = Offset(tl.x + dx, tl.y + dy))
             }
             drawText(r, topLeft = tl)
         }
-        label("0", cx, TextStyle(fontSize = fs, color = pal.text))
+        label("0", cx, TextStyle(fontSize = fs, color = STROBE_TEXT))
         for (t in sc.labels) {
             if (sc.frac(t) * zEff > 1.001f) continue
             val txt = if (t == floor(t)) t.toInt().toString() else t.toString()
@@ -211,7 +223,7 @@ fun StrobeView(
             val x = (cx + sc.frac(shown) * half).coerceIn(2f, w - 2f)
             val nx = floor(x) + 0.5f
             val nw = (2.dp.toPx()).roundToInt().coerceAtLeast(2).toFloat()
-            val color = if (isStale) pal.red.copy(alpha = 0.45f) else pal.red
+            val color = pal.red
             drawLine(color, Offset(nx, one), Offset(nx, h - one), nw)
         }
     }

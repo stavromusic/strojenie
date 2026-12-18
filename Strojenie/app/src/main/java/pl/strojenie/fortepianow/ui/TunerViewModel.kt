@@ -381,6 +381,9 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(listening = false, tone = false, trainer = false) }
     }
 
+    private var peakMidi = 0
+    private var peakSnr = 0.0
+
     private fun onReading(r: Reading) {
         val now = System.currentTimeMillis()
         val s = _state.value
@@ -390,7 +393,18 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         // dobrego pomiaru, jeśli odbiegają od niego o więcej niż 12 ct przy niewielkim sygnale.
         val noisy = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.snr < 60.0 &&
             kotlin.math.abs(1200.0 * kotlin.math.ln(r.f0 / held.f0) / kotlin.math.ln(2.0)) > 12.0
-        if (r.quality == Quality.GOOD && !noisy) {
+        // Ogon wybrzmiewania: gdy sygnał spadł poniżej ~1/4 szczytu tej nuty, odczyt zostaje zatrzymany
+        // (jak w aplikacji wzorcowej); pasma stroboskopu dalej się poruszają z ostatnim odchyleniem.
+        if (r.quality == Quality.GOOD && !r.stale) {
+            if (r.midi != peakMidi || (held != null && now - lastGoodAt > 1500L)) { peakMidi = r.midi; peakSnr = 0.0 }
+            if (r.snr > peakSnr) peakSnr = r.snr
+        }
+        val tail = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.midi == peakMidi &&
+            peakSnr > 0.0 && r.snr < peakSnr * 0.25 && s.measuring.not()
+        if (tail) {
+            lastGoodAt = now
+            shown = held!!.copy(stale = true)
+        } else if (r.quality == Quality.GOOD && !noisy) {
             lastGood = r
             lastGoodAt = now
             if (!r.stale && r.midi in 52..65) {
