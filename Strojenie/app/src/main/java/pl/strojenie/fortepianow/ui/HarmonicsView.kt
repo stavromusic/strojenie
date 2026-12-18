@@ -56,8 +56,8 @@ fun HarmonicsView(
         }
         val la = a.filter { it.n in 1..HARM_COUNT }
         val lb = b.filter { it.n in 1..HARM_COUNT }
-        val maxA = la.maxOfOrNull { it.amplitude } ?: 0.0
-        val maxB = lb.maxOfOrNull { it.amplitude } ?: 0.0
+        val maxA = la.firstOrNull { it.n == 1 }?.amplitude ?: la.maxOfOrNull { it.amplitude } ?: 0.0
+        val maxB = lb.firstOrNull { it.n == 1 }?.amplitude ?: lb.maxOfOrNull { it.amplitude } ?: 0.0
         val barW = w * 0.6f                        // szerokość czarnego klawisza
         val labelStyle = TextStyle(fontSize = 11.sp, color = pal.text)
         val labelH = 14.sp.toPx()
@@ -69,7 +69,8 @@ fun HarmonicsView(
             val m = key(p)
             if (m < KeyLayout.FIRST || m > KeyLayout.LAST || maxAmp <= 0.0) return
             val db = 20.0 * log10(p.amplitude / maxAmp)
-            val frac = (0.12 + 0.88 * (1.0 + db / HARM_RANGE_DB)).coerceIn(0.12, 1.0).toFloat()
+            // Tylko minimalnie niższe od tonu podstawowego: podstawowy 100%, pozostałe 70..95%.
+            val frac = if (p.n == 1) 1f else (0.70 + 0.25 * (1.0 + db / HARM_RANGE_DB).coerceIn(0.0, 1.0)).toFloat()
             val cx = KeyLayout.center(m) * w - scroll
             if (cx < -barW || cx > size.width + barW) return
             val x0 = (cx - barW / 2f).roundToInt().toFloat()

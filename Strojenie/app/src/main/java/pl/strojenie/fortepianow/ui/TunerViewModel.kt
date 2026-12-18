@@ -402,7 +402,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         if (r.quality == Quality.GOOD && !r.stale) {
             if (r.midi != peakMidi || (held != null && now - lastGoodAt > 1500L)) { peakMidi = r.midi; peakSnr = 0.0 }
             if (r.snr > peakSnr) peakSnr = r.snr
-            if (r.partials.size >= 2 && r.snr >= peakSnr * 0.7) newHarmonics = r.partials
+            if (r.partials.size >= 2 && r.snr >= peakSnr * 0.7) { newHarmonics = r.partials; newHarmMidi = r.midi }
         }
         val tail = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.midi == peakMidi &&
             peakSnr > 0.0 && r.snr < peakSnr * 0.25 && s.measuring.not()
