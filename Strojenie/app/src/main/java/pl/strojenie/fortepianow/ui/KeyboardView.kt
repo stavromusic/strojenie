@@ -119,6 +119,7 @@ fun KeyboardView(
     visibleKeys: Float = LANDSCAPE_VISIBLE_KEYS,   // ile białych klawiszy widać na starcie (tryb szczypania)
     onTapKey: (Int) -> Unit,
     geom: KeyGeom? = null,
+    scrollToLeft: Float? = null,    // widok harmonicznych (pion): pierwszy widoczny biały klawisz; null = klawiatura podąża za dźwiękiem
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
@@ -157,8 +158,15 @@ fun KeyboardView(
     )
 
     // Klawisz rozpoznany poza widocznym fragmentem: płynne przesunięcie, by był na środku.
-    LaunchedEffect(activeMidi, widthPx, fixed) {
-        if (widthPx <= 0) return@LaunchedEffect
+    LaunchedEffect(scrollToLeft, widthPx) {
+        if (scrollToLeft == null || widthPx <= 0 || !fixed) return@LaunchedEffect
+        val to = scrollToLeft.coerceIn(0f, max(0f, KeyLayout.WHITE_COUNT - visNow()))
+        placed = true
+        animate(left, to, animationSpec = androidx.compose.animation.core.tween(280)) { x, _ -> left = x }
+    }
+
+    LaunchedEffect(activeMidi, widthPx, fixed, scrollToLeft) {
+        if (widthPx <= 0 || (scrollToLeft != null && fixed)) return@LaunchedEffect
         val v = visNow()
         val key = if (activeMidi in KeyLayout.FIRST..KeyLayout.LAST) activeMidi else if (!placed) 60 else return@LaunchedEffect
         val k = KeyLayout.whiteIndex(key).toFloat()

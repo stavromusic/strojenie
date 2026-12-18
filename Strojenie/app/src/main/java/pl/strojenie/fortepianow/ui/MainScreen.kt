@@ -125,6 +125,11 @@ fun MainScreen(vm: TunerViewModel) {
             val cents: Double? = if (good) r!!.cents else null
             val hzShown: Double = if (good) targetHz * Math.pow(2.0, r!!.cents / 1200.0) else targetHz
             val stale = good && r!!.stale
+            // Pasma stroboskopu tylko dla żywego, ustalonego dźwięku; po analizie znikają (zostaje wskazówka).
+            val live = good && !r!!.stale && r.settled
+            val harmonicsLeft: Float? = st.harmonics.firstOrNull()?.let { p0 ->
+                KeyLayout.xOf(69.0 + 12.0 * Math.log(p0.freq / 440.0) / Math.log(2.0))?.let { (it - 1.5f).coerceAtLeast(0f) }
+            }
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
 
@@ -170,7 +175,7 @@ fun MainScreen(vm: TunerViewModel) {
 
                 // ----- Strobo -----
                 StrobeView(
-                    cents = cents, stale = stale, zoom = strobeZoom, onZoom = { strobeZoom = it }, bands = strobeBands,
+                    cents = cents, stale = stale, zoom = strobeZoom, onZoom = { strobeZoom = it }, bands = strobeBands && live,
                     modifier = Modifier.fillMaxWidth().height(if (landscape) 62.dp else 84.dp)
                 )
                 Box(Modifier.fillMaxWidth().height(if (landscape) 4.dp else 28.dp), contentAlignment = Alignment.Center) {
@@ -187,7 +192,7 @@ fun MainScreen(vm: TunerViewModel) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (harmonics) {
                         HarmonicsView(
-                            partials = if (good) r!!.partials else emptyList(), stale = stale, geom = keyGeom,
+                            partials = st.harmonics, stale = stale, geom = keyGeom,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else Box(side.fillMaxSize().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
@@ -208,7 +213,8 @@ fun MainScreen(vm: TunerViewModel) {
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                     KeyboardView(
                         activeMidi = shownMidi, locked = st.lockedMidi != null, dimmed = stale,
-                        fitAll = landscape || harmonics, visibleKeys = if (harmonics) 52f else LANDSCAPE_VISIBLE_KEYS,
+                        fitAll = landscape,
+                        scrollToLeft = if (harmonics && !landscape) harmonicsLeft else null,
                         onTapKey = { vm.tapKey(it) }, geom = keyGeom,
                         measureMidi = st.measureMidi, measureDone = st.measureDone,
                         modifier = Modifier.fillMaxWidth().height(if (landscape) KEYBOARD_HEIGHT_LANDSCAPE else KEYBOARD_HEIGHT_PORTRAIT)

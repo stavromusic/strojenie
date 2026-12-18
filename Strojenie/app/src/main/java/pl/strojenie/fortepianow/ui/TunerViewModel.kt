@@ -28,6 +28,7 @@ import pl.strojenie.fortepianow.engine.TuningSession
 
 data class TunerState(
     val reading: Reading? = null,
+    val harmonics: List<pl.strojenie.fortepianow.engine.Partial> = emptyList(),   // harmoniczne ostatniej nuty (zostają do następnego dźwięku)
     val midi: Int = 0,                  // ostatnio rozpoznany albo zablokowany klawisz (0 = brak)
     val lockedMidi: Int? = null,        // klawisz zablokowany ręcznie
     val frozen: Boolean = false,        // odczyt zatrzymany
@@ -314,7 +315,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         lastGood = null
         _state.update {
             if (it.lockedMidi == midi) it.copy(lockedMidi = null)
-            else it.copy(lockedMidi = midi, midi = midi, reading = null)
+            else it.copy(lockedMidi = midi, midi = midi, reading = null, harmonics = emptyList())
         }
         session?.reset()
         tone?.setFrequency(toneHz())
@@ -393,11 +394,13 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         // dobrego pomiaru, jeśli odbiegają od niego o więcej niż 12 ct przy niewielkim sygnale.
         val noisy = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.snr < 60.0 &&
             kotlin.math.abs(1200.0 * kotlin.math.ln(r.f0 / held.f0) / kotlin.math.ln(2.0)) > 12.0
+        var newHarmonics: List<pl.strojenie.fortepianow.engine.Partial>? = null
         // Ogon wybrzmiewania: gdy sygnał spadł poniżej ~1/4 szczytu tej nuty, odczyt zostaje zatrzymany
         // (jak w aplikacji wzorcowej); pasma stroboskopu dalej się poruszają z ostatnim odchyleniem.
         if (r.quality == Quality.GOOD && !r.stale) {
             if (r.midi != peakMidi || (held != null && now - lastGoodAt > 1500L)) { peakMidi = r.midi; peakSnr = 0.0 }
             if (r.snr > peakSnr) peakSnr = r.snr
+            if (r.partials.size >= 2 && r.snr >= peakSnr * 0.7) newHarmonics = r.partials
         }
         val tail = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.midi == peakMidi &&
             peakSnr > 0.0 && r.snr < peakSnr * 0.25 && s.measuring.not()
@@ -435,7 +438,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             if (g != null && (s.lockedMidi == null || s.lockedMidi == g.midi)) shown = g.copy(stale = true)
         }
         val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
-        _state.update { it.copy(reading = shown, midi = midi) }
+        _state.update { it.copy(reading = shown, midi = midi, harmonics = newHarmonics ?: it.harmonics) }
     }
 
     override fun onCleared() {
