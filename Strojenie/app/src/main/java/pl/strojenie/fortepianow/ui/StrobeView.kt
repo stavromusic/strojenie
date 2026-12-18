@@ -75,14 +75,17 @@ class StrobeScale(
     }
 }
 
+/** Prędkość pasm: 7,5 obrotu na minutę na każdy cent odchylenia. */
+internal const val STROBE_RPM_PER_CENT = 7.5f
+/** Odchylenie, od którego prędkość już nie rośnie (ct). */
+internal const val STROBE_MAX_CENTS = 20f
+
 /**
- * Prędkość pasm (okresów na sekundę) dla odchylenia [c] ct. Przy małych odchyleniach (ułamki centa)
- * pasma muszą być wyraźnie ruchome, więc prędkość rośnie szybko do 5 ct (2 okresy/s), a dalej już
- * powoli i nie przekracza 3 okresów/s (szybsze migotanie męczy oczy).
+ * Prędkość pasm (okresów na sekundę) dla odchylenia [c] ct: rośnie liniowo, [STROBE_RPM_PER_CENT]
+ * obrotów na minutę na cent, i przy [STROBE_MAX_CENTS] ct osiąga maksimum (2,5 obrotu na sekundę).
  */
 internal fun bandSpeed(c: Float): Float {
-    val a = abs(c)
-    val v = if (a <= 5f) 0.4f * a else (2f + 0.04f * (a - 5f)).coerceAtMost(3f)
+    val v = STROBE_RPM_PER_CENT / 60f * minOf(abs(c), STROBE_MAX_CENTS)
     return if (c < 0f) -v else v
 }
 

@@ -196,6 +196,8 @@ class TuningSession(private val capture: AudioSource) {
         /** Od tej częstotliwości docelowej nie sprawdzamy stabilności alikwotów (wysokie nuty to czyste tony). */
         private const val DRIFT_MAX_HZ = 1000.0
         private const val MIN_PARTIALS_MID = 4
+        private const val LATE_MIN_HZ = 1000.0
+        private const val KEPT_MAX_CENTS = 45.0
     }
 
     /**
@@ -393,6 +395,7 @@ class TuningSession(private val capture: AudioSource) {
         var rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
 
         val midi: Int
+        var kept = false           // uderzenie bez rozpoznania nowej nuty: zostawiony poprzedni klawisz
         var fresh = false          // klawisz rozpoznany właśnie teraz (po uderzeniu), jeszcze niepotwierdzony
         if (lockedMidi != null) {
             detected = null
@@ -428,7 +431,7 @@ class TuningSession(private val capture: AudioSource) {
                 if (det == null) {
                     // Dudnienia strun chóru i drgania amplitudy bywają wzięte za uderzenie. Gdy w widmie nie ma
                     // nowej nuty, grana nuta trwa: zostaje bieżący klawisz (inaczej stroboskop co chwilę gasł).
-                    if (current != null) midi = current
+                    if (current != null) { midi = current; kept = true }
                     else { lastDebug += " REJ:nodet"; return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH) }
                 } else {
                 // Niska nuta o słabym wyniku i słabym ataku to zwykle stuk klawisza lub dłoni, nie struna.
@@ -459,9 +462,24 @@ class TuningSession(private val capture: AudioSource) {
         }
         val target = targetsHz[midi - NoteDetector.FIRST]
         val priorB = bs[midi - NoteDetector.FIRST]
+        // Wysoka nuta: dokładny pomiar z okna po przycichnięciu huku uderzenia (atak ma zafałszowaną wysokość).
+        val lateW = w.late
+        if (target >= LATE_MIN_HZ && lateW != null && cur !== lateW) {
+            cur = lateW
+            spec = Spectrum.from(cur, sr, Spectrum.sizeFor(cur.size))
+            rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+        }
         val a = InharmonicityAnalyzer.analyze(spec, target, searchCents = searchCents, priorB = priorB)
             ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
             ?: run { lastDebug += " REJ:noanalysis"; return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi) }
+        // Nowe uderzenie, w którym nie rozpoznano nowej nuty, a odczyt leży daleko od zostawionego klawisza:
+        // to jest inna nuta, nie ta sama (inaczej pokazywałaby się wartość poprzedniej).
+        if (kept && abs(Pitch.cents(a.f0, target)) > KEPT_MAX_CENTS) {
+            lastDebug += " REJ:kept"
+            detected = null; pending = null
+            smoother.reset()
+            return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
+        }
         val snr = a.partials.maxOf { it.amplitude } / rawMedian
         if (snr < MIN_SNR) {
             lastDebug += " REJ:snr"

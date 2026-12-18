@@ -385,7 +385,7 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
                 visibleKeys = 36f,
                 measureMidi = st.measureMidi, measureDone = st.measureDone,
                 onTapKey = { sel = it },
-                modifier = Modifier.fillMaxWidth().height(72.dp)
+                modifier = Modifier.fillMaxWidth().height(if (landscape) 72.dp else KEYBOARD_HEIGHT_PORTRAIT)
             )
         }
     }

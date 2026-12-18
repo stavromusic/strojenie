@@ -178,6 +178,8 @@ object NoteDetector {
         // zawsze są słyszalne) jest nieprawdopodobny: to oktawowa pomyłka.
         val highN = maxOf(if (lowestStrongN <= MAX_PARTIAL) lowestStrongN else 0, strongestN)
         if (f0 >= 130.0 && highN >= 4) score -= 0.5 * (highN - 3)
+        // W dyszkancie podstawowa jest najsilniejsza albo druga: najsilniejszy trzeci alikwot to pomyłka o kwintę i oktawę (B5 zamiast F7).
+        else if (f0 >= 500.0 && highN == 3) score -= 0.7
         return score
     }
 
