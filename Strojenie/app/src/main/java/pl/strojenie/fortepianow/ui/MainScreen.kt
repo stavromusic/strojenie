@@ -42,6 +42,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -111,7 +112,10 @@ fun MainScreen(vm: TunerViewModel) {
     var screen by remember { mutableStateOf(0) }   // 0 = strojenie, 1 = nieharmoniczność
     // Stroboskop: pasma włączone/wyłączone (zostaje sama kreska) i powiększenie skali w poziomie.
     var strobeBands by remember { mutableStateOf(true) }
-    var harmonics by remember { mutableStateOf(false) }
+    var harmMode by remember { mutableIntStateOf(0) }          // 0: widmo, 1: harmoniczne (żółte), 2: dwa dźwięki (czerwone drugie)
+    var baseA by remember { mutableStateOf<List<pl.strojenie.fortepianow.engine.Partial>>(emptyList()) }
+    var baseMidi by remember { mutableIntStateOf(0) }
+    val harmonics = harmMode > 0
     val keyGeom = remember { KeyGeom() }
     var strobeZoom by remember { mutableStateOf(1f) }
 
@@ -127,8 +131,10 @@ fun MainScreen(vm: TunerViewModel) {
             val stale = good && r!!.stale
             // Pasma stroboskopu tylko dla żywego, ustalonego dźwięku; po analizie znikają (zostaje wskazówka).
             val live = good && !r!!.stale && r.settled
-            val harmonicsLeft: Float? = st.harmonics.firstOrNull()?.let { p0 ->
-                KeyLayout.xOf(69.0 + 12.0 * Math.log(p0.freq / 440.0) / Math.log(2.0))?.let { (it - 1.5f).coerceAtLeast(0f) }
+            val harmA = if (harmMode == 2) baseA else st.harmonics
+            val harmB = if (harmMode == 2 && st.harmonicsMidi != baseMidi) st.harmonics else emptyList()
+            val harmonicsLeft: Float? = (harmA + harmB).filter { it.n == 1 }.minOfOrNull { it.freq }?.let { f1 ->
+                KeyLayout.xOf(69.0 + 12.0 * Math.log(f1 / 440.0) / Math.log(2.0))?.let { (it - 1.5f).coerceAtLeast(0f) }
             }
             val hint: String? =
                 if (st.micDenied) "Brak dostępu do mikrofonu.\nWłącz go w ustawieniach aplikacji." else null
@@ -150,7 +156,13 @@ fun MainScreen(vm: TunerViewModel) {
                                 if (st.lockedMidi != null) vm.unlock()
                             }
                             IconButton(IconType.STROBE, active = !strobeBands) { strobeBands = !strobeBands }
-                            IconButton(IconType.HARMONICS, active = harmonics) { harmonics = !harmonics }
+                            IconButton(
+                                IconType.HARMONICS, active = harmonics,
+                                tintOverride = if (harmMode == 2) pal.red else null
+                            ) {
+                                harmMode = (harmMode + 1) % 3
+                                if (harmMode == 2) { baseA = st.harmonics; baseMidi = st.harmonicsMidi }
+                            }
                             IconButton(IconType.FREEZE, active = st.frozen) { vm.toggleFreeze() }
                             IconButton(IconType.SPEAKER, active = st.tone) { vm.toggleTone() }
                         }
@@ -192,7 +204,7 @@ fun MainScreen(vm: TunerViewModel) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (harmonics) {
                         HarmonicsView(
-                            partials = st.harmonics, stale = stale, geom = keyGeom,
+                            a = harmA, b = harmB, stale = stale, geom = keyGeom,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else Box(side.fillMaxSize().padding(horizontal = if (landscape) 6.dp else 0.dp)) {

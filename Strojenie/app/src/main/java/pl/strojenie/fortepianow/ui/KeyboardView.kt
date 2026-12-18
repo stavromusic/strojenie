@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,9 +148,10 @@ fun KeyboardView(
         used
     }
     if (geom != null) {
-        SideEffect {
-            geom.left = left
-            geom.whiteW = if (fixed) fixedW else if (widthPx > 0) widthPx / vis else 1f
+        // Położenie klawiatury dla widoku harmonicznych: aktualizowane przy każdym przesunięciu i skalowaniu.
+        LaunchedEffect(geom, fixed) {
+            snapshotFlow { Pair(left, if (fixed) fixedW else if (widthPx > 0) widthPx / vis else 1f) }
+                .collect { (l, ww) -> geom.left = l; geom.whiteW = ww }
         }
     }
     val blink by rememberInfiniteTransition(label = "pomiar").animateFloat(

@@ -4,56 +4,85 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.unit.dp
-import kotlin.math.log10
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.ln
-import kotlin.math.max
+import kotlin.math.log10
+import kotlin.math.roundToInt
 import pl.strojenie.fortepianow.engine.Partial
 
 private const val HARM_COUNT = 10
 private const val HARM_RANGE_DB = 40.0
+/** Dwie harmoniczne uznajemy za wspólne, gdy różnią się o mniej niż tyle centów. */
+private const val COMMON_CENTS = 30.0
+
+val HARM_YELLOW = Color(0xFFE2B93B)
+val HARM_RED = Color(0xFFD9473B)
+val HARM_BLUE = Color(0xFF4A90E2)
+
+private fun midiOf(f: Double) = 69.0 + 12.0 * ln(f / 440.0) / ln(2.0)
 
 /**
- * Harmoniczne (do 10) jako pionowe słupki stojące nad klawiszami, na których leżą ich częstotliwości
- * (z uwzględnieniem nieharmoniczności). Wysokość słupka to poziom względem najsilniejszej harmonicznej
- * w skali dB. Położenie poziome pochodzi z klawiatury [geom], więc słupki zawsze pasują do klawiszy.
+ * Harmoniczne (do 10) jako pionowe słupki o szerokości czarnego klawisza, wycentrowane na klawiszach,
+ * na które wypadają ich częstotliwości. Nad słupkiem numer harmonicznej. Wysokość: poziom względem
+ * najsilniejszej harmonicznej danego dźwięku (dB). Zestaw [a] żółty, zestaw [b] czerwony, harmoniczne
+ * wspólne obu zestawów (ten sam klawisz) niebieskie. Położenie z klawiatury [geom] (przesuwa się razem z nią).
  */
 @Composable
 fun HarmonicsView(
-    partials: List<Partial>,
+    a: List<Partial>,
+    b: List<Partial>,
     stale: Boolean,
     geom: KeyGeom,
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
+    val measurer = rememberTextMeasurer()
     Canvas(modifier.clipToBounds()) {
         drawRect(pal.panel)
         val h = size.height
         val w = geom.whiteW
         val scroll = geom.left * w
-        // Poziome linie pomocnicze co 15 dB.
         for (i in 1..2) {
             val y = (h * i / 3f).toInt() + 0.5f
             drawLine(pal.line.copy(alpha = 0.5f), Offset(0f, y), Offset(size.width, y), 1f)
         }
-        val list = partials.filter { it.n in 1..HARM_COUNT }
-        if (list.isEmpty()) return@Canvas
-        val maxA = list.maxOf { it.amplitude }
-        if (maxA <= 0.0) return@Canvas
-        val barW = 3.5f.dp.toPx().coerceAtLeast(3f)
-        val color = Color(0xFFE2B93B).copy(alpha = if (stale) 0.85f else 1f)
-        val top = 4.dp.toPx()
-        for (p in list) {
-            val midiF = 69.0 + 12.0 * ln(p.freq / 440.0) / ln(2.0)
-            val kx = KeyLayout.xOf(midiF) ?: continue
-            val db = 20.0 * log10(p.amplitude / maxA)
+        val la = a.filter { it.n in 1..HARM_COUNT }
+        val lb = b.filter { it.n in 1..HARM_COUNT }
+        val maxA = la.maxOfOrNull { it.amplitude } ?: 0.0
+        val maxB = lb.maxOfOrNull { it.amplitude } ?: 0.0
+        val barW = w * 0.6f                        // szerokość czarnego klawisza
+        val labelStyle = TextStyle(fontSize = 11.sp, color = pal.text)
+        val labelH = 14.sp.toPx()
+        val top = labelH + 2f
+        val alpha = if (stale) 0.9f else 1f
+
+        fun key(p: Partial) = midiOf(p.freq).roundToInt()
+        fun draw(p: Partial, maxAmp: Double, color: Color) {
+            val m = key(p)
+            if (m < KeyLayout.FIRST || m > KeyLayout.LAST || maxAmp <= 0.0) return
+            val db = 20.0 * log10(p.amplitude / maxAmp)
             val frac = (0.12 + 0.88 * (1.0 + db / HARM_RANGE_DB)).coerceIn(0.12, 1.0).toFloat()
-            val x = (kx * w - scroll).toInt() + 0.5f
-            if (x < -barW || x > size.width + barW) continue
-            drawLine(color, Offset(x, h), Offset(x, h - (h - top) * frac), barW, StrokeCap.Round)
+            val cx = KeyLayout.center(m) * w - scroll
+            if (cx < -barW || cx > size.width + barW) return
+            val x0 = (cx - barW / 2f).roundToInt().toFloat()
+            val bw = barW.roundToInt().toFloat().coerceAtLeast(2f)
+            val y0 = h - (h - top) * frac
+            drawRoundRect(color.copy(alpha = alpha), Offset(x0, y0), Size(bw, h - y0), CornerRadius(bw * 0.25f))
+            val t = measurer.measure(p.n.toString(), labelStyle, maxLines = 1, softWrap = false)
+            drawText(t, topLeft = Offset(x0 + (bw - t.size.width) / 2f, y0 - t.size.height - 1f))
         }
+        fun common(p: Partial, other: List<Partial>) =
+            other.any { abs(1200.0 * ln(p.freq / it.freq) / ln(2.0)) < COMMON_CENTS || key(it) == key(p) }
+
+        for (p in la) draw(p, maxA, if (common(p, lb)) HARM_BLUE else HARM_YELLOW)
+        for (p in lb) draw(p, maxB, if (common(p, la)) HARM_BLUE else HARM_RED)
     }
 }

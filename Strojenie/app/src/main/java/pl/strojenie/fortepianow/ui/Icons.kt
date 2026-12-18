@@ -146,9 +146,9 @@ private fun DrawScope.drawIcon(type: IconType, color: Color, x0: Float, y0: Floa
 
 /** Przycisk-ikona: pole dotyku 44 dp, ikona 24 dp. */
 @Composable
-fun IconButton(type: IconType, active: Boolean, onClick: () -> Unit) {
+fun IconButton(type: IconType, active: Boolean, tintOverride: Color? = null, onClick: () -> Unit) {
     val pal = LocalPalette.current
-    val tint = if (active) pal.needle else pal.accent
+    val tint = tintOverride ?: if (active) pal.needle else pal.accent
     Box(
         Modifier.size(44.dp).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
