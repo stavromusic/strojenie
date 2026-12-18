@@ -124,7 +124,11 @@ class MicCapture(
     override fun latestWindow(length: Int): DoubleArray = synchronized(lock) {
         val len = length.coerceIn(1, RING)
         val start = Math.floorMod(writePos - len, RING)
-        DoubleArray(len) { ring[(start + it) % RING] }
+        val out = DoubleArray(len)
+        val first = min(len, RING - start)
+        System.arraycopy(ring, start, out, 0, first)
+        if (first < len) System.arraycopy(ring, 0, out, first, len - first)
+        out
     }
 }
 
@@ -188,8 +192,10 @@ class TuningSession(private val capture: AudioSource) {
         /** Uderzenie cichsze niż ta część typowego poziomu dotychczasowych nut jest pomijane. */
         private const val ONSET_MIN_REL = 0.03
         /** Największy dopuszczalny dryf częstotliwości alikwotu między dwiema połówkami okna (ct). */
-        const val MAX_DRIFT_CENTS = 6.0
-        private const val MIN_PARTIALS_MID = 6
+        const val MAX_DRIFT_CENTS = 20.0
+        /** Od tej częstotliwości docelowej nie sprawdzamy stabilności alikwotów (wysokie nuty to czyste tony). */
+        private const val DRIFT_MAX_HZ = 1000.0
+        private const val MIN_PARTIALS_MID = 4
     }
 
     /**
@@ -197,8 +203,21 @@ class TuningSession(private val capture: AudioSource) {
      * obróbki jest dużo cichszy niż nagranie z aparatu, więc żadnych stałych progów głośności nie ma,
      * wszystko liczone jest względem szumu tego konkretnego mikrofonu.
      */
+    private var nfValue = 0.0
+    private var nfAt = -1
+
+    /** Szum zmienia się powoli: liczony najwyżej raz na ~0,5 s (wcześniej przy każdym odczycie kopiowano ~2 MB). */
     private fun noiseFloor(): Double {
-        val n = min(capture.availableSamples, MicCapture.RING)
+        val avail = capture.availableSamples
+        if (nfAt >= 0 && avail >= nfAt && avail - nfAt < 22050) return nfValue
+        nfValue = computeNoiseFloor()
+        nfAt = avail
+        return nfValue
+    }
+
+    private fun computeNoiseFloor(): Double {
+        // Ostatnie ~4 s wystarczą do oceny szumu.
+        val n = min(capture.availableSamples, 176400)
         if (n < 4 * ONSET_BLOCK) return 0.0
         val h = capture.latestWindow(n)
         val count = h.size / ONSET_BLOCK
@@ -225,7 +244,7 @@ class TuningSession(private val capture: AudioSource) {
     }
 
     /** Okno analizy: [cur] od ostatniego uderzenia, [pre] to dźwięk tuż przed nim (do odjęcia dźwięku wybrzmiewającego). */
-    private class Windows(val cur: DoubleArray, val pre: DoubleArray?, val onset: Boolean, val strength: Double = 0.0, val level: Double = 0.0)
+    private class Windows(val cur: DoubleArray, val pre: DoubleArray?, val onset: Boolean, val strength: Double = 0.0, val level: Double = 0.0, val late: DoubleArray? = null)
 
     /**
      * Okno analizy zaczynające się tuż przed ostatnim uderzeniem klawisza. Stałe okno 1,5 s
@@ -260,7 +279,10 @@ class TuningSession(private val capture: AudioSource) {
         else full.copyOfRange(start, full.size)
         val preLen = min(start, PRE_WINDOW)
         val pre = if (preLen >= 4096) full.copyOfRange(start - preLen, start) else null
-        return Windows(cur, pre, true, rms[onset] / max(rms[onset - 3], 1e-9), level)
+        // Okno bez początkowego huku (ok. 90 ms od uderzenia), o ile jest już dość długie.
+        val lateStart = (onset + 3) * ONSET_BLOCK
+        val late = if (full.size - lateStart >= MIN_WINDOW) full.copyOfRange(lateStart, full.size) else null
+        return Windows(cur, pre, true, rms[onset] / max(rms[onset - 3], 1e-9), level, late)
     }
 
     /** Widmo nowej nuty: to, co w oknie [cur] doszło ponad dźwięk wybrzmiewający sprzed uderzenia. */
@@ -277,6 +299,8 @@ class TuningSession(private val capture: AudioSource) {
     private var smoothedMidi = -1
     private var unverified = 0
     var lastDebug: String = ""
+    /** true: potwierdzaj stabilność alikwotów przy każdym odczycie (zbieranie B do krzywej); inaczej tylko przy nowej nucie. */
+    @Volatile var wantStability: Boolean = true
     /** Typowy poziom uderzeń rozpoznanych dotąd nut (średnia ruchoma), do odsiewania cichych zakłóceń. */
     private var typicalOnset = 0.0
     /** Do diagnostyki: dryf ostatniego odczytu (ct) albo null, gdy okno było za krótkie. */
@@ -294,8 +318,7 @@ class TuningSession(private val capture: AudioSource) {
         var fft = 1 shl 12
         while (fft < half * 2 && fft < (1 shl 15)) fft = fft shl 1
         val sr = rate()
-        val s1 = Spectrum.from(cur.copyOfRange(0, half), sr, fft)
-        val s2 = Spectrum.from(cur.copyOfRange(half, cur.size), sr, fft)
+        val (s1, s2) = Spectrum.pair(cur.copyOfRange(0, half), cur.copyOfRange(half, cur.size), sr, fft)
         val binActual = sr / half            // szerokość "prążka" przy rzeczywistej długości połówki
         val drifts = ArrayList<Double>()
         for (p in a.partials.sortedByDescending { it.amplitude }) {
@@ -323,7 +346,7 @@ class TuningSession(private val capture: AudioSource) {
         if (capture.clipped) {
             return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
         }
-        val spec = Spectrum.from(analysisWindows().cur, rate())
+        val spec = analysisWindows().cur.let { Spectrum.from(it, rate(), Spectrum.sizeFor(it.size)) }
         // Najpierw wąski zakres (mniej pomyłek); gdy nic nie znajdzie - awaryjnie szeroki (struna
         // odstrojona o więcej niż ok. 20 ct).
         val a = InharmonicityAnalyzer.analyze(spec, approxF0, searchCents = searchCents)
@@ -348,8 +371,26 @@ class TuningSession(private val capture: AudioSource) {
         if (!capture.isWindowFull) return null
         if (capture.clipped) return Reading(0.0, 0.0, 0.0, 0.0, true, Quality.CLIPPING)
         val w = analysisWindows()
-        val spec = Spectrum.from(w.cur, rate())
-        val rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+        var cur = w.cur
+        val sr = rate()
+
+        val current0 = detected
+        // Nowy klawisz rozpoznajemy tylko po uderzeniu. Bez nowego uderzenia (dźwięk wybrzmiewa,
+        // w tle brum, rezonans strun) zostaje poprzednio rozpoznany klawisz: nic nie "przeskakuje".
+        // Uderzenie, które wypadło na sam początek okna (za nim prawie nie ma ciszy), jest już stare:
+        // to to samo uderzenie, co przed chwilą, tylko z oknem przesuniętym o kolejne ułamki sekundy.
+        val newOnset = lockedMidi == null && w.onset && (current0 == null || (w.pre != null && w.pre.size >= 8192))
+        // Jedno FFT dla okna i dźwięku sprzed uderzenia (dwa sygnały rzeczywiste w jednym przeliczeniu).
+        var spec: Spectrum
+        var pre: Spectrum? = null
+        if (newOnset && w.pre != null) {
+            val size = Spectrum.sizeFor(max(cur.size, w.pre.size))
+            val pr = Spectrum.pair(cur, w.pre, sr, size)
+            spec = pr.first; pre = pr.second
+        } else {
+            spec = Spectrum.from(cur, sr, Spectrum.sizeFor(cur.size))
+        }
+        var rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
 
         val midi: Int
         var fresh = false          // klawisz rozpoznany właśnie teraz (po uderzeniu), jeszcze niepotwierdzony
@@ -359,35 +400,40 @@ class TuningSession(private val capture: AudioSource) {
             midi = lockedMidi
         } else {
             val current = detected
-            // Nowy klawisz rozpoznajemy tylko po uderzeniu. Bez nowego uderzenia (dźwięk wybrzmiewa,
-            // w tle brum, rezonans strun) zostaje poprzednio rozpoznany klawisz: nic nie "przeskakuje".
-            // Uderzenie, które wypadło na sam początek okna (za nim prawie nie ma ciszy), jest już stare:
-            // to to samo uderzenie, co przed chwilą, tylko z oknem przesuniętym o kolejne ułamki sekundy.
-            val newOnset = w.onset && (current == null || (w.pre != null && w.pre.size >= 8192))
             if (!newOnset && current != null) {
                 midi = current
             } else if (!newOnset) {
                 return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
             } else {
                 var det: NoteDetector.Detection? = null
-                lastDebug = "onset len=${w.cur.size} pre=${w.pre?.size} str=${w.strength}"
-                if (w.pre != null) {
-                    val pre = Spectrum.from(w.pre, rate())
-                    det = NoteDetector.detect(addedSpectrum(spec, w.cur.size, pre, w.pre.size), targetsHz, bs, rawMedian)
+                lastDebug = "onset len=${cur.size} pre=${w.pre?.size} str=${w.strength}"
+                if (pre != null) {
+                    det = NoteDetector.detect(addedSpectrum(spec, cur.size, pre, w.pre!!.size), targetsHz, bs, rawMedian)
                 }
                 // Bez wyraźnego nowego dźwięku (samo wybrzmiewanie, stuk) nie zgadujemy z całego widma.
                 if (det == null && (w.pre == null || w.strength >= STRONG_ONSET)) {
                     det = NoteDetector.detect(spec, targetsHz, bs, rawMedian)
+                }
+                // Stuk klawisza i uderzenie młoteczka dają na początku szeroki, niski huk, który w wysokich
+                // nutach bywa tak samo głośny jak sama nuta. Gdy nic nie rozpoznano, analizujemy okno od
+                // chwili, gdy huk przycichł (jeśli jest już dość długie).
+                val late = w.late
+                if (det == null && late != null) {
+                    val s2 = Spectrum.from(late, sr, Spectrum.sizeFor(late.size))
+                    val m2 = s2.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+                    val d2 = NoteDetector.detect(s2, targetsHz, bs, m2)
+                    if (d2 != null) { det = d2; spec = s2; cur = late; rawMedian = m2 }
                 }
                 lastDebug += " det=${det?.midi}/${det?.score}"
                 if (det == null) {
                     // Dudnienia strun chóru i drgania amplitudy bywają wzięte za uderzenie. Gdy w widmie nie ma
                     // nowej nuty, grana nuta trwa: zostaje bieżący klawisz (inaczej stroboskop co chwilę gasł).
                     if (current != null) midi = current
-                    else return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
+                    else { lastDebug += " REJ:nodet"; return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH) }
                 } else {
                 // Niska nuta o słabym wyniku i słabym ataku to zwykle stuk klawisza lub dłoni, nie struna.
-                if (det.midi < 57 && det.midi != current && (det.score < 2.5 || w.strength < STRONG_ONSET)) {
+                if (det.midi < 57 && det.midi != current && det.score < SURE_SCORE && w.strength < STRONG_ONSET) {
+                    lastDebug += " REJ:weakbass"
                     return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current ?: 0)
                 }
                 // Pewne rozpoznanie (wysoki wynik albo wyraźna przewaga) przyjmujemy od razu: dyszkant
@@ -399,6 +445,7 @@ class TuningSession(private val capture: AudioSource) {
                     pending = null
                     midi = det.midi
                 } else {
+                    lastDebug += " REJ:pending"
                     pending = det.midi       // nowy klawisz musi się potwierdzić w kolejnym odczycie
                     return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = current)
                 }
@@ -414,31 +461,40 @@ class TuningSession(private val capture: AudioSource) {
         val priorB = bs[midi - NoteDetector.FIRST]
         val a = InharmonicityAnalyzer.analyze(spec, target, searchCents = searchCents, priorB = priorB)
             ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
-            ?: return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi)
+            ?: run { lastDebug += " REJ:noanalysis"; return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi) }
         val snr = a.partials.maxOf { it.amplitude } / rawMedian
         if (snr < MIN_SNR) {
+            lastDebug += " REJ:snr"
             return Reading(a.f0, 0.0, a.inharmonicityB, snr, false, Quality.WEAK_SIGNAL, midi = midi)
         }
-        // Struna w środku skali (60..800 Hz) daje przy mikrofonie przy instrumencie wyraźne co najmniej
-        // 6 alikwotów; dwa-trzy piki w tym zakresie to najczęściej głos albo szmer, nie struna.
+        // Struna w środku skali (60..800 Hz) daje przy mikrofonie przy instrumencie kilka wyraźnych
+        // alikwotów; jeden-dwa piki w tym zakresie to najczęściej głos albo szmer, nie struna.
         if (target in 60.0..800.0 && a.partials.size < MIN_PARTIALS_MID) {
+            lastDebug += " REJ:partials${a.partials.size}"
             if (fresh && lockedMidi == null) { detected = null; pending = null }
             return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = if (fresh) 0 else midi)
         }
         // Czy alikwoty trzymają wysokość w czasie? Mowa i dźwięki z otoczenia mają wysokość "pływającą".
-        val drift = partialDrift(w.cur, a)
+        // Sprawdzane tylko poniżej 1 kHz (wyższe nuty to niemal czyste tony, których głos nie naśladuje),
+        // przy nowej nucie albo gdy trwa zbieranie B (potrzebne jest potwierdzenie stabilności).
+        // Próg jest duży: strojony chór ma struny rozstrojone o kilka-kilkanaście centów i ich alikwoty
+        // "skaczą" między strunami, a to jest prawdziwa nuta.
+        val checkDrift = target < DRIFT_MAX_HZ && (fresh || wantStability)
+        val drift = if (checkDrift) partialDrift(cur, a) else null
         lastDrift = drift
         if (drift != null && drift > MAX_DRIFT_CENTS) {
+            lastDebug += " REJ:drift${drift.toInt()}"
             if (lockedMidi == null) { detected = null; pending = null }
             smoother.reset()
             return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
         }
-        // Świeżo rozpoznana nuta, której stabilności nie dało się jeszcze ocenić (krótkie okno, mało
-        // alikwotów), nie jest pokazywana od razu: kolejny odczyt ma dłuższe okno. Dwukrotne
-        // rozpoznanie tej samej nuty bez możliwości oceny przechodzi (np. bardzo krótki dyszkant).
-        if (fresh && drift == null) {
+        // Świeżo rozpoznana nuta średniej wysokości, której stabilności nie dało się jeszcze ocenić (mało
+        // alikwotów), nie jest pokazywana od razu: kolejny odczyt ma dłuższe okno. Dyszkant (od 800 Hz)
+        // przechodzi od razu: gaśnie w ułamku sekundy.
+        if (fresh && drift == null && checkDrift && target < 800.0) {
             unverified++
             if (unverified < 2) {
+                lastDebug += " REJ:unverified"
                 detected = null; pending = midi
                 smoother.reset()
                 return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH)
@@ -451,7 +507,8 @@ class TuningSession(private val capture: AudioSource) {
         val cents = smoother.add(Pitch.cents(a.f0, target))
         return Reading(
             a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
-            midi, buildSlice(spec, a, target), partialCount = a.partials.size, settled = drift != null
+            midi, buildSlice(spec, a, target), partialCount = a.partials.size,
+            settled = drift != null || target >= DRIFT_MAX_HZ
         )
     }
 

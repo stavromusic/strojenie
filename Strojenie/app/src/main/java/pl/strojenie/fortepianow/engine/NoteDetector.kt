@@ -49,6 +49,39 @@ object NoteDetector {
     class Detection(val midi: Int, val score: Double, val margin: Double)
 
     fun detect(spec: Spectrum, targetsHz: DoubleArray, bs: DoubleArray, referenceMedian: Double = 0.0, minTop: Double = 8.0): Detection? {
+        val full = detectFull(spec, targetsHz, bs, referenceMedian, minTop)
+        // Brak wyniku albo słaby niski dźwięk: to bywa wysoka nuta zagłuszona niskim hukiem uderzenia.
+        // Szukamy wtedy tylko wśród pików powyżej 850 Hz.
+        if (full != null && !(full.midi < 57 && full.score < 2.5)) return full
+        return detectTreble(spec, targetsHz, bs, referenceMedian, minTop) ?: full
+    }
+
+    private const val TREBLE_MIN_HZ = 850.0
+    private const val TREBLE_MIN_SCORE = 1.3
+
+    private fun detectTreble(spec: Spectrum, targetsHz: DoubleArray, bs: DoubleArray, referenceMedian: Double, minTop: Double): Detection? {
+        val mag = spec.magnitude
+        val binHz = spec.binHz
+        val loBin = (50.0 / binHz).toInt().coerceAtLeast(2)
+        val hiBin = (5000.0 / binHz).toInt().coerceAtMost(mag.size - 2)
+        if (hiBin <= loBin) return null
+        val floor = (if (referenceMedian > 0.0) referenceMedian else median(mag, loBin, hiBin)) + 1e-18
+        val peaks = pickPeaks(mag, binHz, floor, minTop, TREBLE_MIN_HZ) ?: return null
+        if (peaks.isEmpty()) return null
+        var best = -1
+        var bestScore = Double.NEGATIVE_INFINITY
+        var second = Double.NEGATIVE_INFINITY
+        for (i in targetsHz.indices) {
+            val f0 = targetsHz[i]
+            if (f0 < TREBLE_MIN_HZ * 0.97) continue
+            val sc = B_VARIANTS.maxOf { scoreKey(peaks, f0, bs[i] * it) }
+            if (sc > bestScore) { second = bestScore; bestScore = sc; best = FIRST + i }
+            else if (sc > second) second = sc
+        }
+        return if (best >= 0 && bestScore >= TREBLE_MIN_SCORE) Detection(best, bestScore, bestScore - second) else null
+    }
+
+    private fun detectFull(spec: Spectrum, targetsHz: DoubleArray, bs: DoubleArray, referenceMedian: Double = 0.0, minTop: Double = 8.0): Detection? {
         require(targetsHz.size == LAST - FIRST + 1 && bs.size == targetsHz.size)
         val mag = spec.magnitude
         val binHz = spec.binHz
@@ -165,8 +198,8 @@ object NoteDetector {
         return amp / (median(mag, lo, hi) + 1e-18)
     }
 
-    private fun pickPeaks(mag: DoubleArray, binHz: Double, floor: Double, minTop: Double): List<Peak>? {
-        val lo = (MIN_FREQ / binHz).toInt().coerceAtLeast(2)
+    private fun pickPeaks(mag: DoubleArray, binHz: Double, floor: Double, minTop: Double, minHz: Double = 0.0): List<Peak>? {
+        val lo = (maxOf(MIN_FREQ, minHz) / binHz).toInt().coerceAtLeast(2)
         val hi = (MAX_FREQ / binHz).toInt().coerceAtMost(mag.size - 3)
         val raw = ArrayList<Pair<Double, Double>>()   // (częstotliwość, amplituda)
         for (j in lo..hi) {

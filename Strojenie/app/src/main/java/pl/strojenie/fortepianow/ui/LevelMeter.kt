@@ -2,6 +2,8 @@ package pl.strojenie.fortepianow.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -22,9 +24,13 @@ private fun pos(db: Float) = ((db - DB_MIN) / (DB_MAX - DB_MIN)).coerceIn(0f, 1f
  * uderzenie jest uznawane za dźwięk. Słupek sięgający powyżej czerwonej kreski oznacza, że nuta jest słyszana.
  */
 @Composable
-fun LevelMeter(level: MicLevel, modifier: Modifier = Modifier) {
+fun LevelMeter(levelFlow: StateFlow<MicLevel>, modifier: Modifier = Modifier) {
     val pal = LocalPalette.current
+    // Stan czytany dopiero przy rysowaniu: odświeżanie ~20 razy na sekundę przerysowuje tylko ten pasek,
+    // a nie cały ekran (wcześniej przebudowywało się wszystko i aplikacja się zacinała).
+    val state = levelFlow.collectAsState()
     Canvas(modifier) {
+        val level = state.value
         val w = size.width
         val h = size.height
         val r = CornerRadius(w / 2f, w / 2f)

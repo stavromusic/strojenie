@@ -17,42 +17,78 @@ object Pitch {
     fun noteName(midi: Int): String = names[midi % 12] + (midi / 12 - 1)
 }
 
-/** FFT radix-2 (in-place). Rozmiar musi być potęgą dwójki. */
+/** FFT radix-2 (in-place) z tablicami obrotów liczonymi raz dla danego rozmiaru. Rozmiar musi być potęgą dwójki. */
 object Fft {
+    private class Plan(n: Int) {
+        val cos = DoubleArray(n / 2) { cos(-2.0 * PI * it / n) }
+        val sin = DoubleArray(n / 2) { sin(-2.0 * PI * it / n) }
+        val rev = IntArray(n).also { r ->
+            var j = 0
+            for (i in 1 until n) {
+                var bit = n shr 1
+                while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+                j = j xor bit
+                r[i] = j
+            }
+        }
+    }
+    private val plans = HashMap<Int, Plan>()
+    @Synchronized private fun plan(n: Int): Plan = plans.getOrPut(n) { Plan(n) }
+
     fun transform(re: DoubleArray, im: DoubleArray) {
         val n = re.size
         require(n and (n - 1) == 0) { "Rozmiar FFT musi być potęgą 2" }
-        var j = 0
+        val pl = plan(n)
+        val rev = pl.rev
         for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-            j = j xor bit
+            val j = rev[i]
             if (i < j) {
                 var t = re[i]; re[i] = re[j]; re[j] = t
                 t = im[i]; im[i] = im[j]; im[j] = t
             }
         }
+        val c = pl.cos; val sn = pl.sin
         var len = 2
         while (len <= n) {
-            val ang = -2.0 * PI / len
-            val wr = cos(ang); val wi = sin(ang)
+            val half = len shr 1
+            val step = n / len
             var i = 0
             while (i < n) {
-                var cr = 1.0; var ci = 0.0
-                for (k in 0 until len / 2) {
-                    val ur = re[i + k]; val ui = im[i + k]
-                    val vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci
-                    val vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr
-                    re[i + k] = ur + vr; im[i + k] = ui + vi
-                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
-                    val ncr = cr * wr - ci * wi
-                    ci = cr * wi + ci * wr
-                    cr = ncr
+                var tw = 0
+                for (k in i until i + half) {
+                    val cr = c[tw]; val ci = sn[tw]
+                    val m = k + half
+                    val vr = re[m] * cr - im[m] * ci
+                    val vi = re[m] * ci + im[m] * cr
+                    re[m] = re[k] - vr; im[m] = im[k] - vi
+                    re[k] += vr; im[k] += vi
+                    tw += step
                 }
                 i += len
             }
             len = len shl 1
         }
+    }
+
+    private val twiddles = HashMap<Int, Pair<DoubleArray, DoubleArray>>()
+    /** cos i sin(-2*pi*k/n), k < n/2 (z pamięci podręcznej). */
+    @Synchronized fun twiddle(n: Int): Pair<DoubleArray, DoubleArray> = twiddles.getOrPut(n) {
+        DoubleArray(n / 2) { cos(-2.0 * PI * it / n) } to DoubleArray(n / 2) { sin(-2.0 * PI * it / n) }
+    }
+
+    private val windows = HashMap<Int, DoubleArray>()
+    /** Okno Hanna o długości n (z pamięci podręcznej; nie modyfikować). */
+    @Synchronized fun hann(n: Int): DoubleArray = windows.getOrPut(n) {
+        DoubleArray(n) { if (n > 1) 0.5 - 0.5 * cos(2.0 * PI * it / (n - 1)) else 1.0 }
+    }
+
+    private var scratchRe = DoubleArray(0)
+    private var scratchIm = DoubleArray(0)
+    /** Bufory robocze (jeden wątek analizy naraz); zwracane wyzerowane. */
+    @Synchronized fun scratch(n: Int): Pair<DoubleArray, DoubleArray> {
+        if (scratchRe.size != n) { scratchRe = DoubleArray(n); scratchIm = DoubleArray(n) }
+        else { java.util.Arrays.fill(scratchRe, 0.0); java.util.Arrays.fill(scratchIm, 0.0) }
+        return scratchRe to scratchIm
     }
 }
 
@@ -61,17 +97,62 @@ class Spectrum(val sampleRate: Double, val magnitude: DoubleArray) {
     val binHz: Double get() = sampleRate / (magnitude.size * 2)
 
     companion object {
+        /** Rozmiar FFT dla okna o [len] próbkach: ok. 4x dopełnienie zerami (dokładna interpolacja piku), 16384..65536. */
+        fun sizeFor(len: Int, maxSize: Int = 1 shl 16): Int {
+            var n = 1 shl 14
+            while (n < len * 4 && n < maxSize) n = n shl 1
+            return n
+        }
+
         fun from(samples: DoubleArray, sampleRate: Double, fftSize: Int = 1 shl 16): Spectrum {
-            val re = DoubleArray(fftSize)
-            val im = DoubleArray(fftSize)
+            // Sygnał rzeczywisty: FFT o połowę mniejsze (parzyste próbki jako część rzeczywista, nieparzyste jako urojona).
+            val h = fftSize / 2
+            val (re, im) = Fft.scratch(h)
             val n = min(samples.size, fftSize)
-            for (i in 0 until n) {
-                val w = 0.5 - 0.5 * cos(2.0 * PI * i / (n - 1))
-                re[i] = samples[i] * w
+            val w = Fft.hann(n)
+            val pairs = n / 2
+            for (i in 0 until pairs) {
+                re[i] = samples[2 * i] * w[2 * i]
+                im[i] = samples[2 * i + 1] * w[2 * i + 1]
             }
+            if (n and 1 == 1) re[pairs] = samples[n - 1] * w[n - 1]
             Fft.transform(re, im)
-            val mag = DoubleArray(fftSize / 2) { hypot(re[it], im[it]) }
+            val (wc, ws) = Fft.twiddle(fftSize)
+            val mask = h - 1
+            val mag = DoubleArray(h)
+            for (k in 0 until h) {
+                val j = (h - k) and mask
+                val ar = 0.5 * (re[k] + re[j]); val ai = 0.5 * (im[k] - im[j])
+                val br = 0.5 * (im[k] + im[j]); val bi = -0.5 * (re[k] - re[j])
+                val xr = ar + wc[k] * br - ws[k] * bi
+                val xi = ai + wc[k] * bi + ws[k] * br
+                mag[k] = sqrt(xr * xr + xi * xi)
+            }
             return Spectrum(sampleRate, mag)
+        }
+
+        /**
+         * Widma dwóch sygnałów rzeczywistych jednym FFT (jeden w części rzeczywistej, drugi w urojonej),
+         * dwa razy taniej niż dwa osobne przeliczenia. Wyniki takie same jak z [from].
+         */
+        fun pair(a: DoubleArray, b: DoubleArray, sampleRate: Double, fftSize: Int = 1 shl 16): Pair<Spectrum, Spectrum> {
+            val (re, im) = Fft.scratch(fftSize)
+            val na = min(a.size, fftSize); val nb = min(b.size, fftSize)
+            val wa = Fft.hann(na); val wb = Fft.hann(nb)
+            for (i in 0 until na) re[i] = a[i] * wa[i]
+            for (i in 0 until nb) im[i] = b[i] * wb[i]
+            Fft.transform(re, im)
+            val h = fftSize / 2
+            val ma = DoubleArray(h); val mb = DoubleArray(h)
+            val mask = fftSize - 1
+            for (k in 0 until h) {
+                val j = (fftSize - k) and mask
+                val xr = re[k] + re[j]; val xi = im[k] - im[j]
+                val yr = im[k] + im[j]; val yi = re[j] - re[k]
+                ma[k] = 0.5 * sqrt(xr * xr + xi * xi)
+                mb[k] = 0.5 * sqrt(yr * yr + yi * yi)
+            }
+            return Spectrum(sampleRate, ma) to Spectrum(sampleRate, mb)
         }
     }
 

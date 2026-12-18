@@ -51,6 +51,10 @@ data class TunerState(
     val appliedAuto: Boolean = true,
 )
 
+/** Zakres dźwięków zbieranych do krzywej B: A0 (21) do C7 (96). */
+private const val B_FIRST_MIDI = 21
+private const val B_LAST_MIDI = 96
+
 class TunerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("ustawienia", Context.MODE_PRIVATE)
@@ -360,9 +364,10 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
                     delay(50)
                     continue
                 }
+                session?.wantStability = s.measuring
                 val r = session?.pollAuto(s.lockedMidi, targets, bArr, 20.0)
                 if (r != null) onReading(r)
-                repeat(4) { updateLevel(); delay(50) }
+                repeat(2) { updateLevel(); delay(50) }
             }
         }
     }
@@ -393,7 +398,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(f0Seen = it.f0Seen + (r.midi to f)) }
             }
             // Zapis B tylko z pomiaru z co najmniej 4 alikwotów i tylko po kilku zgodnych odczytach.
-            if (_state.value.measuring && !r.stale && r.settled && r.partialCount >= 4 && r.midi != 0 && r.inharmonicityB > 0.0) {
+            if (_state.value.measuring && !r.stale && r.settled && r.partialCount >= 4 && r.midi in B_FIRST_MIDI..B_LAST_MIDI && r.inharmonicityB > 0.0) {
                 if (r.midi != collectMidi) {
                     bCollector.reset(); collectMidi = r.midi
                     // Nowy dźwięk: poprzedni klawisz wraca do zwykłego koloru, nowy zaczyna migać na czerwono.

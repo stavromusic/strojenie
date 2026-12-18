@@ -181,14 +181,13 @@ fun MainScreen(vm: TunerViewModel) {
                 }
 
                 // ----- Widmo -----
-                val lvl by vm.level.collectAsState()
                 Box(side.weight(1f).fillMaxWidth().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
                     SpectrumPanel(
                         slice = if (good) r!!.slice else null, stale = stale, hint = hint,
                         modifier = Modifier.fillMaxSize()
                     )
                     LevelMeter(
-                        level = lvl,
+                        levelFlow = vm.level,
                         modifier = Modifier.align(Alignment.CenterEnd).padding(end = 3.dp, top = 6.dp, bottom = 6.dp)
                             .width(7.dp).fillMaxHeight()
                     )
