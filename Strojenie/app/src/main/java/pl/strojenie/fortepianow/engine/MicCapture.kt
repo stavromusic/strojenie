@@ -526,9 +526,29 @@ class TuningSession(private val capture: AudioSource) {
         val cents = smoother.add(Pitch.cents(a.f0, target))
         return Reading(
             a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
-            midi, buildSlice(spec, a, target), partialCount = a.partials.size, partials = a.partials,
+            midi, buildSlice(spec, a, target), partialCount = a.partials.size, partials = completeHarmonics(spec, a),
             settled = drift != null || target >= DRIFT_MAX_HZ
         )
+    }
+
+    /**
+     * Harmoniczne 1..10 do widoku na klawiaturze: znalezione alikwoty plus brakujące, dla których
+     * amplitudę odczytujemy z widma w przewidzianym miejscu (f0 * n * sqrt(1 + B n^2), +-25 ct).
+     */
+    private fun completeHarmonics(spec: Spectrum, a: StringAnalysis): List<Partial> {
+        val out = ArrayList<Partial>()
+        for (n in 1..10) {
+            val found = a.partials.firstOrNull { it.n == n }
+            if (found != null) { out.add(found); continue }
+            val f = n * a.f0 * sqrt(1.0 + a.inharmonicityB * n * n)
+            if (f >= spec.sampleRate * 0.45) break
+            val lo = floor(f * 2.0.pow(-25.0 / 1200.0) / spec.binHz).toInt().coerceAtLeast(1)
+            val hi = (f * 2.0.pow(25.0 / 1200.0) / spec.binHz).toInt().coerceAtMost(spec.magnitude.size - 2)
+            var best = 0.0
+            for (i in lo..hi) best = max(best, spec.magnitude[i])
+            out.add(Partial(n, f, max(best, 1e-12)))
+        }
+        return out
     }
 
     /** Wycinek widma (+-260 ct) wokół najsilniejszego z pierwszych czterech alikwotów. */
