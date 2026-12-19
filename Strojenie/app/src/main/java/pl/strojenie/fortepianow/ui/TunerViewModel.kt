@@ -425,7 +425,8 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
                 session?.wantStability = s.measuring
                 val r = session?.pollAuto(s.lockedMidi, targets, bArr, 20.0)
                 if (r != null) onReading(r)
-                repeat(2) { updateLevel(); delay(50) }
+                // Kolejny odczyt zaraz po poprzednim: tempo wyznacza czas analizy, a nie uśpienie (reakcja na zmiany ma być natychmiastowa).
+                updateLevel(); delay(15)
             }
         }
     }
@@ -465,8 +466,9 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             if (r.snr > peakSnr) peakSnr = r.snr
             if (r.partials.size >= 2 && r.snr >= peakSnr * 0.7) { newHarmonics = r.partials; newHarmMidi = r.midi }
         }
-        val tail = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.midi == peakMidi &&
-            peakSnr > 0.0 && r.snr < peakSnr * 0.25 && s.measuring.not()
+        // Śledzenie na żywo: dopóki silnik daje odczyt, pokazujemy go (także w ogonie wybrzmiewania), bo przy kręceniu
+        // kołkiem wysokość zmienia się cały czas. Odczyt zatrzymuje się dopiero, gdy silnik przestaje go dawać.
+        val tail = false
         if (tail) {
             lastGoodAt = now
             shown = held!!.copy(stale = true)

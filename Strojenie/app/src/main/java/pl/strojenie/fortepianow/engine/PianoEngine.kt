@@ -378,6 +378,20 @@ class ReadingSmoother(private val size: Int = 3, private val alpha: Double = 0.6
         return e
     }
     fun reset() { buf.clear(); ema = null }
+
+    /** Czy jest już wartość poprzednia (od niej zaczyna się szybkie wygładzanie). */
+    val hasValue: Boolean get() = ema != null
+
+    /**
+     * Lekkie wygładzanie do śledzenia na żywo: bez mediany (która opóźnia o jeden odczyt), tylko średnia wykładnicza.
+     * Odczyt jest już liczony z krótkiego okna z kilku alikwotów, więc szum jest rzędu setnych centa.
+     */
+    fun addLight(v: Double, alpha: Double = 0.85): Double {
+        buf.clear(); buf.addLast(v)
+        val e = ema?.let { it + alpha * (v - it) } ?: v
+        ema = e
+        return e
+    }
 }
 
 /** Dudnienia: częstotliwość dudnień (Hz) między dwoma strunami / alikwotami. */

@@ -173,7 +173,7 @@ enum class Quality { GOOD, WEAK_SIGNAL, CLIPPING, NO_PITCH }
  * Wywołuj poll() cyklicznie (np. co 200-300 ms) z wątku roboczego, nie z UI.
  */
 class TuningSession(private val capture: AudioSource) {
-    private val smoother = ReadingSmoother(3, 0.6)
+    private val smoother = ReadingSmoother(3, 0.75)
 
     /** Poprawka zegara próbkowania mikrofonu (kalibracja do wzorca 440 Hz); 1.0 = brak poprawki. */
     @Volatile var clockCorrection: Double = 1.0
@@ -200,6 +200,8 @@ class TuningSession(private val capture: AudioSource) {
         private const val MIN_PARTIALS_MID = 4
         private const val LATE_MIN_HZ = 1000.0
         private const val KEPT_MAX_CENTS = 45.0
+        /** Śledzenie na żywo: tak daleko od celu (ct) odczyt jeszcze uznajemy za tę samą nutę (kręcenie kołkiem z daleka). */
+        private const val TRACK_MAX_CENTS = 150.0
     }
 
     /**
@@ -334,6 +336,14 @@ class TuningSession(private val capture: AudioSource) {
     private var pending: Int? = null
     private var smoothedMidi = -1
     private var unverified = 0
+    /** Ostatnio zmierzona częstotliwość podstawowa rozpoznanej nuty (środek szukania przy śledzeniu na żywo). */
+    private var trackF0 = 0.0
+
+    /** Długość okna kroczącego przy śledzeniu (próbki): niskie dźwięki wymagają dłuższego okna, by rozdzielić alikwoty. */
+    private fun trackLen(targetHz: Double): Int = when {
+        targetHz < 100.0 -> 12288
+        else -> 8192
+    }
     var lastDebug: String = ""
     /** true: potwierdzaj stabilność alikwotów przy każdym odczycie (zbieranie B do krzywej); inaczej tylko przy nowej nucie. */
     @Volatile var wantStability: Boolean = true
@@ -416,6 +426,13 @@ class TuningSession(private val capture: AudioSource) {
         // Uderzenie, które wypadło na sam początek okna (za nim prawie nie ma ciszy), jest już stare:
         // to to samo uderzenie, co przed chwilą, tylko z oknem przesuniętym o kolejne ułamki sekundy.
         val newOnset = lockedMidi == null && w.onset && (current0 == null || (w.pre != null && w.pre.size >= 8192))
+        // Śledzenie na żywo (nuta już rozpoznana, brak nowego uderzenia): analizujemy krótkie okno kroczące zamiast
+        // całego dźwięku od uderzenia, żeby zmiany wysokości (kręcenie kołkiem) były widoczne od razu.
+        val trackMidi = if (!newOnset) (lockedMidi ?: current0) else null
+        if (trackMidi != null) {
+            val tl = trackLen(targetsHz[trackMidi - NoteDetector.FIRST])
+            if (cur.size > tl) cur = cur.copyOfRange(cur.size - tl, cur.size)
+        }
         // Jedno FFT dla okna i dźwięku sprzed uderzenia (dwa sygnały rzeczywiste w jednym przeliczeniu).
         var spec: Spectrum
         var pre: Spectrum? = null
@@ -493,19 +510,38 @@ class TuningSession(private val capture: AudioSource) {
         if (midi != smoothedMidi) {
             smoother.reset()
             smoothedMidi = midi
+            trackF0 = 0.0
         }
         val target = targetsHz[midi - NoteDetector.FIRST]
         val priorB = bs[midi - NoteDetector.FIRST]
         // Wysoka nuta: dokładny pomiar z okna po przycichnięciu huku uderzenia (atak ma zafałszowaną wysokość).
         val lateW = w.late
-        if (target >= LATE_MIN_HZ && lateW != null && cur !== lateW) {
+        if (target >= LATE_MIN_HZ && lateW != null && cur !== lateW && trackMidi == null && fresh) {
             cur = lateW
             spec = Spectrum.from(cur, sr, Spectrum.sizeFor(cur.size))
             rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
         }
-        val a = InharmonicityAnalyzer.analyze(spec, target, searchCents = searchCents, priorB = priorB)
-            ?: (if (searchCents < 60.0) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
+        // Nuta już znana (nie świeżo rozpoznana): krótkie okno kroczące także tuż po ponownym uderzeniu.
+        val tracking = !fresh
+        if (tracking) {
+            val tl = trackLen(target)
+            if (cur.size > tl) {
+                cur = cur.copyOfRange(cur.size - tl, cur.size)
+                spec = Spectrum.from(cur, sr, Spectrum.sizeFor(cur.size))
+                rawMedian = spec.medianMagnitude(50.0, 5000.0).coerceAtLeast(1e-12)
+            }
+        }
+        // Szukamy wokół ostatnio zmierzonej wysokości (struna się przesuwa pod kluczem), nie tylko wokół celu.
+        val approx = if (tracking && trackF0 > 0.0 && abs(Pitch.cents(trackF0, target)) < TRACK_MAX_CENTS) trackF0 else target
+        val range = if (tracking) max(searchCents, 40.0) else searchCents
+        val a = InharmonicityAnalyzer.analyze(spec, approx, searchCents = range, priorB = priorB)
+            ?: (if (approx != target) InharmonicityAnalyzer.analyze(spec, target, searchCents = 60.0, priorB = priorB) else null)
+            ?: (if (range < 60.0) InharmonicityAnalyzer.analyze(spec, approx, searchCents = 60.0, priorB = priorB) else null)
             ?: run { lastDebug += " REJ:noanalysis"; return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi) }
+        if (tracking && abs(Pitch.cents(a.f0, target)) > TRACK_MAX_CENTS) {
+            lastDebug += " REJ:far"
+            return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = midi)
+        }
         // Nowe uderzenie, w którym nie rozpoznano nowej nuty, a odczyt leży daleko od zostawionego klawisza:
         // to jest inna nuta, nie ta sama (inaczej pokazywałaby się wartość poprzedniej).
         if (kept && abs(Pitch.cents(a.f0, target)) > KEPT_MAX_CENTS) {
@@ -521,7 +557,7 @@ class TuningSession(private val capture: AudioSource) {
         }
         // Struna w środku skali (60..800 Hz) daje przy mikrofonie przy instrumencie kilka wyraźnych
         // alikwotów; jeden-dwa piki w tym zakresie to najczęściej głos albo szmer, nie struna.
-        if (target in 60.0..800.0 && a.partials.size < MIN_PARTIALS_MID) {
+        if (!tracking && target in 60.0..800.0 && a.partials.size < MIN_PARTIALS_MID) {
             lastDebug += " REJ:partials${a.partials.size}"
             if (fresh && lockedMidi == null) { detected = null; pending = null }
             return Reading(0.0, 0.0, 0.0, 0.0, false, Quality.NO_PITCH, midi = if (fresh) 0 else midi)
@@ -556,7 +592,9 @@ class TuningSession(private val capture: AudioSource) {
         if (drift != null && w.onset && w.level > 0.0) {
             typicalOnset = if (typicalOnset == 0.0) w.level else 0.9 * typicalOnset + 0.1 * w.level
         }
-        val cents = smoother.add(Pitch.cents(a.f0, target))
+        trackF0 = a.f0
+        val centsRaw = Pitch.cents(a.f0, target)
+        val cents = if (tracking && smoother.hasValue) smoother.addLight(centsRaw) else smoother.add(centsRaw)
         return Reading(
             a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
             midi, buildSlice(spec, a, target), partialCount = a.partials.size, partials = completeHarmonics(spec, a),
@@ -565,35 +603,31 @@ class TuningSession(private val capture: AudioSource) {
         )
     }
 
-    // Widok strun chóru: liczony najwyżej co ~0,35 s, dla jednego uderzenia dopracowywany do 2 s dźwięku,
-    // a potem zamrożony (dalej dźwięk tylko wygasa, a widok ma się już nie zmieniać). Nowe uderzenie = nowy widok.
+    // Widok strun chóru: liczony na żywo z kroczącego okna ok. 1,2 s (odświeżany co ~150 ms), bo przy kręceniu kołkiem
+    // piki mają się przesuwać za dźwiękiem. Nowe uderzenie zaczyna widok od nowa.
     private var unisonCache: UnisonView? = null
     private var unisonCacheMidi = 0
     private var unisonCacheAt = 0L
     private var unisonOnsetMs = 0L
-    private val UNISON_FREEZE_SEC = 2.0
+    private val UNISON_WINDOW_SEC = 1.2
 
     private class UnisonSeg(val onsetMs: Long, val samples: DoubleArray?)
 
     /**
-     * Rozdzielone struny unisonu z odcinka dźwięku od ostatniego uderzenia (maks. 3 s). Wybierany jest najwyższy
-     * alikwot (do 4 kHz), który jest jeszcze wyraźny, bo przy tym samym rozstrojeniu w centach struny są
-     * wtedy najdalej od siebie w Hz. Zero osi = częstotliwość docelowa tego alikwotu.
+     * Rozdzielone struny unisonu z kroczącego okna dźwięku (do 1,2 s, nie sięgającego przed ostatnie uderzenie).
+     * Wybierany jest najwyższy alikwot (do 4 kHz), który jest jeszcze wyraźny, bo przy tym samym rozstrojeniu w
+     * centach struny są wtedy najdalej od siebie w Hz. Zero osi = częstotliwość docelowa tego alikwotu.
      */
     private fun buildUnison(a: StringAnalysis, targetF0: Double, midi: Int): UnisonView? {
         if (midi != unisonCacheMidi) { unisonCache = null; unisonOnsetMs = 0L; unisonCacheMidi = midi; unisonCacheAt = 0L }
         val now = System.nanoTime()
-        if (now - unisonCacheAt < 350_000_000L) return unisonCache
+        if (now - unisonCacheAt < 150_000_000L) return unisonCache
         unisonCacheAt = now
-        val seg = unisonSegment()
-        // Brak uderzenia w ostatnich 4 s: dźwięk już tylko wygasa, zostaje ostatni widok.
-        if (seg == null || seg.onsetMs == 0L) return unisonCache
-        val same = unisonCache != null && kotlin.math.abs(seg.onsetMs - unisonOnsetMs) < 300L
-        if (!same) { unisonCache = null; unisonOnsetMs = seg.onsetMs }
-        val cur = unisonCache
-        if (same && cur != null && cur.seconds >= UNISON_FREEZE_SEC) return cur
+        val seg = unisonSegment() ?: return unisonCache
+        if (seg.onsetMs != 0L && kotlin.math.abs(seg.onsetMs - unisonOnsetMs) >= 300L) { unisonCache = null; unisonOnsetMs = seg.onsetMs }
         val samples = seg.samples ?: return unisonCache
-        val n = if (same && cur != null) cur.partial else {
+        val cur = unisonCache
+        val n = if (cur != null) cur.partial else {
             val strongest = a.partials.filter { it.n <= 10 }.maxOfOrNull { it.amplitude } ?: return unisonCache
             var pick: Partial? = null
             for (p in a.partials) {
@@ -609,8 +643,9 @@ class TuningSession(private val capture: AudioSource) {
     }
 
     /**
-     * Ostatnie uderzenie z ostatnich 4 s: czas jego początku (ms, zegar systemowy; 0 = brak uderzenia) oraz odcinek
-     * dźwięku od niego (bez ~0,1 s ataku, najwyżej 3 s) albo null, gdy odcinek jest jeszcze krótszy niż minimum.
+     * Okno dźwięku do widoku strun: ostatnie 1,2 s, ale nie wcześniej niż ok. 0,1 s po ostatnim uderzeniu
+     * (z ostatnich 4 s). Brak uderzenia w tym czasie (długo brzmiąca struna) = zwykłe ostatnie 1,2 s.
+     * Samples = null, gdy okno jest jeszcze krótsze niż minimum.
      */
     private fun unisonSegment(): UnisonSeg? {
         val avail = capture.availableSamples
@@ -630,16 +665,19 @@ class TuningSession(private val capture: AudioSource) {
         for (k in count - 1 downTo 3) {
             if (rms[k] >= 0.25 * maxRms && rms[k] > ONSET_RATIO * rms[k - 3]) { onset = k; break }
         }
-        if (onset < 0) return UnisonSeg(0L, null)
-        // Jak przy analizie nuty: zbyt ciche narastanie (garb w wygasającym ogonie, szmer) nie jest uderzeniem.
-        var level = 0.0
-        for (k in onset until min(count, onset + 4)) if (rms[k] > level) level = rms[k]
-        if (level < max(ONSET_NOISE_MARGIN * noiseFloor(), ONSET_MIN_REL * typicalOnset)) return UnisonSeg(0L, null)
-        val onsetMs = System.currentTimeMillis() - ((full.size - onset * ONSET_BLOCK) * 1000.0 / capture.sampleRate).toLong()
-        val maxLen = (3.0 * capture.sampleRate).toInt()
-        val start = (onset + 4) * ONSET_BLOCK
+        if (onset >= 0) {
+            // Jak przy analizie nuty: zbyt ciche narastanie (garb w wygasającym ogonie, szmer) nie jest uderzeniem.
+            var level = 0.0
+            for (k in onset until min(count, onset + 4)) if (rms[k] > level) level = rms[k]
+            if (level < max(ONSET_NOISE_MARGIN * noiseFloor(), ONSET_MIN_REL * typicalOnset)) onset = -1
+        }
+        val maxLen = (UNISON_WINDOW_SEC * capture.sampleRate).toInt()
+        val minStart = full.size - maxLen
+        val onsetMs = if (onset >= 0)
+            System.currentTimeMillis() - ((full.size - onset * ONSET_BLOCK) * 1000.0 / capture.sampleRate).toLong() else 0L
+        val start = if (onset >= 0) max((onset + 4) * ONSET_BLOCK, minStart) else max(0, minStart)
         if (full.size - start < UnisonSpectrum.MIN_SECONDS * capture.sampleRate) return UnisonSeg(onsetMs, null)
-        return UnisonSeg(onsetMs, full.copyOfRange(max(start, full.size - maxLen), full.size))
+        return UnisonSeg(onsetMs, full.copyOfRange(start, full.size))
     }
 
     /**

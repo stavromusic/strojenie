@@ -35,7 +35,7 @@ class UnisonView(
  */
 object UnisonSpectrum {
     const val HALF_RANGE = 60.0
-    const val MIN_SECONDS = 0.8
+    const val MIN_SECONDS = 0.5
     private const val GRID = 721
     private const val DECIM = 64
     private const val PEAK_MIN = 0.12
