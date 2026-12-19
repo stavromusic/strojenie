@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +28,9 @@ import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import pl.strojenie.fortepianow.engine.SpectrumSlice
+import pl.strojenie.fortepianow.engine.UnisonView
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.LaunchedEffect
 
 private val PL = Locale("pl", "PL")
 
@@ -41,6 +45,8 @@ private const val FULL = 260f
 @Composable
 fun SpectrumPanel(
     slice: SpectrumSlice?,
+    unison: UnisonView? = null,
+    noteKey: Int = 0,
     stale: Boolean,
     hint: String? = null,
     modifier: Modifier = Modifier,
@@ -49,12 +55,42 @@ fun SpectrumPanel(
     val measurer = rememberTextMeasurer()
     var half by remember { mutableFloatStateOf(FULL) }     // połowa widocznego zakresu, ct
     var mid by remember { mutableFloatStateOf(0f) }        // środek widocznego zakresu, ct
+    // Ręczna zmiana widoku (szczypanie, podwójne dotknięcie) wyłącza automatyczne przybliżenie na struny chóru
+    // do następnej nuty.
+    var touched by remember { mutableStateOf(false) }
+    LaunchedEffect(noteKey) {
+        // Nowa nuta: widok wraca do szerokiego, ręczne ustawienia przestają obowiązywać.
+        touched = false
+        if (half < FULL) {
+            val h0 = half; val m0 = mid
+            animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(200)) { t, _ ->
+                half = h0 + (FULL - h0) * t; mid = m0 * (1f - t)
+            }
+        }
+    }
+    // Automatyczne przybliżenie: zakres dobierany do odległości najdalszej struny od zera.
+    val autoHalf: Float? = unison?.let { u ->
+        if (u.peaks.isEmpty()) null else {
+            val far = u.peaks.maxOf { abs(it.cents) }.toFloat()
+            val need = far * 1.5f + 2f
+            floatArrayOf(6f, 12f, 25f, 50f).firstOrNull { it >= need } ?: 60f
+        }
+    }
+    LaunchedEffect(autoHalf, touched) {
+        if (autoHalf != null && !touched) {
+            val h0 = half; val m0 = mid
+            animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(250)) { t, _ ->
+                half = h0 + (autoHalf - h0) * t; mid = m0 * (1f - t)
+            }
+        }
+    }
 
     Canvas(
         modifier
             .clipToBounds()
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
+                    touched = true
                     val w = size.width.toFloat()
                     val newHalf = (half / zoom).coerceIn(4f, FULL)
                     // Punkt pod palcami zostaje w miejscu.
@@ -65,7 +101,7 @@ fun SpectrumPanel(
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { half = FULL; mid = 0f })
+                detectTapGestures(onDoubleTap = { touched = true; half = FULL; mid = 0f })
             }
     ) {
         val w = size.width
@@ -131,14 +167,16 @@ fun SpectrumPanel(
 
         // Krzywa widma.
         if (slice == null) { if (cx in 0f..w) centerLine(); return@Canvas }
-        val v = slice.values
+        val useUnison = unison != null && half <= unison.halfRangeCents.toFloat() + 0.5f
+        val v = if (useUnison) unison!!.values else slice.values
+        val rangeC = if (useUnison) unison!!.halfRangeCents.toFloat() else slice.halfRangeCents.toFloat()
         val n = v.size
         val line = Path()
         var started = false
         val amp = if (stale) 0.5f else 1f
         val baseY = h - botPad
         for (i in 0 until n) {
-            val cc = -slice.halfRangeCents.toFloat() + 2f * slice.halfRangeCents.toFloat() * i / (n - 1)
+            val cc = -rangeC + 2f * rangeC * i / (n - 1)
             val x = xOf(cc)
             if (x < -4f || x > w + 4f) continue
             val y = baseY - (v[i] * v[i] * v[i]) * plotH   // sześcian zwęża pik, by był jedną ostrą kreską
@@ -149,6 +187,24 @@ fun SpectrumPanel(
             drawPath(line, pal.text.copy(alpha = amp), style = Stroke(width = 1.5f))
         }
         if (cx in 0f..w) centerLine()
+
+        // Rozdzielone struny chóru: znacznik i odległość od zera (ct) nad każdym pikiem.
+        if (useUnison) {
+            val st = TextStyle(fontSize = 14.sp, color = pal.accent.copy(alpha = amp))
+            unison!!.peaks.forEachIndexed { k, pk ->
+                val px = xOf(pk.cents.toFloat())
+                if (px < 0f || px > w) return@forEachIndexed
+                val py = baseY - (pk.rel.toFloat().let { it * it * it }) * plotH
+                drawLine(pal.accent.copy(alpha = 0.6f * amp), Offset(floor(px) + 0.5f, py), Offset(floor(px) + 0.5f, baseY), 1f)
+                drawCircle(pal.accent.copy(alpha = amp), 3.5.dp.toPx(), Offset(px, py))
+                val label = String.format(PL, "%+.1f", pk.cents)
+                // Etykiety sąsiednich strun na przemian wyżej i niżej, by się nie zasłaniały.
+                val ly = (py - 20.dp.toPx() - (k % 2) * 16.dp.toPx()).coerceAtLeast(2f)
+                val r = measurer.measure(label, st, maxLines = 1, softWrap = false)
+                val lx = (px - r.size.width / 2f).coerceIn(2f, w - r.size.width - 2f)
+                drawText(r, topLeft = Offset(lx, ly))
+            }
+        }
     }
 }
 

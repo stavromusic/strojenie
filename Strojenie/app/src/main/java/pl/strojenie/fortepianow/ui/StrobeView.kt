@@ -89,10 +89,13 @@ internal const val STROBE_MAX_CENTS = 20f
 
 /**
  * Prędkość pasm (okresów na sekundę) dla odchylenia [c] ct: rośnie liniowo, [STROBE_RPM_PER_CENT]
- * obrotów na minutę na cent, i przy [STROBE_MAX_CENTS] ct osiąga maksimum (2,5 obrotu na sekundę).
+ * obrotów na minutę na cent, i przy [STROBE_MAX_CENTS] ct osiąga maksimum (po przeliczeniu ok. 0,46 okresu pasm na sekundę).
  */
+/** Pomiar z filmu: pasma aplikacji wzorcowej poruszają się ok. 5,4 raza wolniej niż "obroty tarczy" (okres pasm = ok. 48% szerokości). */
+private const val BAND_PERIODS_PER_REV = 5.4f
+
 internal fun bandSpeed(c: Float): Float {
-    val v = STROBE_RPM_PER_CENT / 60f * minOf(abs(c), STROBE_MAX_CENTS)
+    val v = STROBE_RPM_PER_CENT / 60f / BAND_PERIODS_PER_REV * minOf(abs(c), STROBE_MAX_CENTS)
     return if (c < 0f) -v else v
 }
 

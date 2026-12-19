@@ -28,6 +28,8 @@ import pl.strojenie.fortepianow.engine.TuningSession
 
 data class TunerState(
     val reading: Reading? = null,
+    val calibCents: Double = 0.0,        // aktualna poprawka kalibracji zegara mikrofonu [¢]
+    val calibMsg: String = "",          // wynik ostatniego użycia kalibracji
     val strobeLive: Boolean = false,    // pasma stroboskopu: dźwięk wciąż brzmi i jest analizowany
     val harmonicsMidi: Int = 0,         // klawisz, do którego należą harmoniczne
     val harmonics: List<pl.strojenie.fortepianow.engine.Partial> = emptyList(),   // harmoniczne ostatniej nuty (zostają do następnego dźwięku)
@@ -57,6 +59,7 @@ data class TunerState(
 /** Zakres dźwięków zbieranych do krzywej B: A0 (21) do C7 (96). */
 private const val B_FIRST_MIDI = 21
 private const val B_LAST_MIDI = 96
+private const val WZOR_NAZWA = "Wzór: fortepian koncertowy"
 
 class TunerViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -99,9 +102,38 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private var collectMidi = 0
 
     // Silnik używa krzywej B dopiero po naciśnięciu "Zastosuj"; wcześniej model ogólny.
+    // Przy pierwszym uruchomieniu wczytywany jest wzór (model fortepianu koncertowego), żeby od razu był strój z rozciągnięciem.
+    // Zbieranie pomiarów B rusza dopiero po naciśnięciu "Pomiar" w zakładce krzywych.
     init {
+        if (!prefs.getBoolean("wzor_wczytany", false)) {
+            if (_state.value.appliedB.isEmpty()) {
+                val model = (B_FIRST_MIDI..108).associateWith { BProfile.defaultB(it) }
+                prefs.edit()
+                    .putString("pomiary_B", MapCodec.encode(model))
+                    .putString("zastosowane_B", MapCodec.encode(model))
+                    .putString("instrument", WZOR_NAZWA)
+                    .apply()
+                _state.update { it.copy(measuredB = model, appliedB = model, instrumentName = WZOR_NAZWA) }
+            }
+            prefs.edit().putBoolean("wzor_wczytany", true).apply()
+        }
+        // Wzór koncertowy: stałe zgrywanie oktaw (bas 6:3, dalej 4:2, sopran 2:1), bez automatyki (jednorazowo).
+        if (!prefs.getBoolean("wzor_oktawy_v2", false)) {
+            if (_state.value.instrumentName == WZOR_NAZWA) {
+                val r = OctaveRuleSettings(3, 2, 2, 1)
+                prefs.edit().putBoolean("oktawy_auto", false).putBoolean("zastosowane_auto", false)
+                    .putString("zasada_oktaw", r.encode()).putString("zastosowana_zasada", r.encode()).apply()
+                _state.update { it.copy(octaveAuto = false, appliedAuto = false, octaveRule = r, appliedRule = r) }
+            }
+            prefs.edit().putBoolean("wzor_oktawy_v2", true).apply()
+        }
         rebuildPriors(_state.value.appliedB); rebuildTargets(_state.value.a4)
-        _state.update { it.copy(measuring = it.appliedB.isEmpty()) }
+        _state.update { it.copy(measuring = false, calibCents = 1200.0 * Math.log(prefs.getFloat("kalibracja", 1f).toDouble().takeIf { c -> c in 0.99..1.01 } ?: 1.0) / Math.log(2.0)) }
+    }
+
+    /** Włącza/wyłącza zbieranie pomiarów B (przycisk "Pomiar" w zakładce krzywych). */
+    fun toggleMeasuring() {
+        _state.update { it.copy(measuring = !it.measuring, measureMidi = 0, measureDone = false) }
     }
 
     /** Zmiana zgrania oktaw w rejestrze (0 = bas ... 3 = góra): q = 0..6: 4:1 (podwójna oktawa), 2:1 ... 12:6. */
@@ -156,18 +188,13 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(appliedB = map, appliedRule = rule, appliedAuto = auto, measuring = false, measureMidi = 0, measureDone = false) }
     }
 
-    /** Włącza zbieranie pomiarów B (po wejściu w zakładkę nieharmoniczności). */
-    fun startMeasuring() {
-        if (!_state.value.measuring) _state.update { it.copy(measuring = true) }
-    }
-
     fun clearB() {
         storeB(emptyMap())
         prefs.edit().putString("zastosowane_B", "").apply()
         rebuildPriors(emptyMap())
         rebuildTargets(_state.value.a4, emptyMap())
         lastGood = null
-        _state.update { it.copy(appliedB = emptyMap(), measuring = true) }
+        _state.update { it.copy(appliedB = emptyMap(), measuring = false) }
     }
 
     private var capture: MicCapture? = null
@@ -179,13 +206,18 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
      * ostatni dobry odczyt służy do wyliczenia poprawki, tak by wzorzec pokazywał 440,00 Hz.
      */
     fun calibrate440() {
-        val r = lastGood ?: return
-        if (r.f0 <= 0.0 || kotlin.math.abs(r.f0 / 440.0 - 1.0) > 0.01) return
-        val next = (clockCorrection * 440.0 / r.f0).coerceIn(0.99, 1.01)
+        val f0 = last440F0
+        if (f0 <= 0.0 || System.currentTimeMillis() - last440At > 60_000L) {
+            _state.update { it.copy(calibMsg = "Zagraj wzorzec 440 Hz i spróbuj ponownie") }
+            return
+        }
+        val next = (clockCorrection * 440.0 / f0).coerceIn(0.99, 1.01)
         clockCorrection = next
         prefs.edit().putFloat("kalibracja", next.toFloat()).apply()
         session?.clockCorrection = next
         lastGood = null
+        last440F0 = 0.0
+        _state.update { it.copy(calibCents = corrCents(), calibMsg = "Skalibrowano: ${String.format(java.util.Locale.forLanguageTag("pl"), "%+.2f", 1200.0 * Math.log(440.0 / f0) / Math.log(2.0))} ¢") }
     }
 
     fun resetCalibration() {
@@ -193,7 +225,16 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("kalibracja").apply()
         session?.clockCorrection = 1.0
         lastGood = null
+        last440F0 = 0.0
+        _state.update { it.copy(calibCents = 0.0, calibMsg = "Kalibrację wyzerowano") }
     }
+
+    /** Aktualna poprawka kalibracji w centach (do wyświetlenia w ustawieniach). */
+    private fun corrCents(): Double = 1200.0 * Math.log(clockCorrection) / Math.log(2.0)
+
+    // Ostatni dobry odczyt bliski 440 Hz (do kalibracji), niezależny od tego, co robi reszta ekranu.
+    private var last440F0 = 0.0
+    private var last440At = 0L
     private var job: Job? = null
     private var tone: ToneGenerator? = null
     private var trainerTone: ToneGenerator? = null
@@ -282,7 +323,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(a4 = i.a4, measuredB = i.measuredB, appliedB = i.appliedB, octaveRule = i.octaveRule,
                 appliedRule = i.appliedRule, octaveAuto = i.octaveAuto, appliedAuto = i.appliedAuto,
-                instrumentName = i.name, measuring = i.appliedB.isEmpty(), measureMidi = 0, measureDone = false)
+                instrumentName = i.name, measuring = false, measureMidi = 0, measureDone = false)
         }
         tone?.setFrequency(toneHz())
     }
@@ -405,6 +446,9 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         // dobrego pomiaru, jeśli odbiegają od niego o więcej niż 12 ct przy niewielkim sygnale.
         val noisy = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.snr < 60.0 &&
             kotlin.math.abs(1200.0 * kotlin.math.ln(r.f0 / held.f0) / kotlin.math.ln(2.0)) > 12.0
+        if (r.quality == Quality.GOOD && r.f0 > 0.0 && kotlin.math.abs(r.f0 / 440.0 - 1.0) < 0.012 && r.snr >= 20.0) {
+            last440F0 = r.f0; last440At = now
+        }
         var newHarmMidi = 0
         var tailKeep = false
         var newHarmonics: List<pl.strojenie.fortepianow.engine.Partial>? = null

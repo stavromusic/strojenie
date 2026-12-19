@@ -146,7 +146,8 @@ data class Reading(
     val stale: Boolean = false,        // true: odczyt przytrzymany po wybrzmieniu dźwięku
     val partialCount: Int = 0,         // ile alikwotów dopasowano (B jest zmierzone dopiero od 4)
     val partials: List<Partial> = emptyList(),   // zmierzone alikwoty (n, Hz, amplituda) do widoku harmonicznych
-    val settled: Boolean = false       // true: alikwoty są stabilne w czasie (struna, nie mowa ani szum); tylko takie odczyty trafiają do B
+    val settled: Boolean = false,      // true: alikwoty są stabilne w czasie (struna, nie mowa ani szum); tylko takie odczyty trafiają do B
+    val unison: UnisonView? = null     // rozdzielone struny chóru (widmo wysokiej rozdzielczości); null, dopóki dźwięk trwa za krótko
 )
 
 /**
@@ -558,8 +559,63 @@ class TuningSession(private val capture: AudioSource) {
         return Reading(
             a.f0, cents, a.inharmonicityB, snr, false, Quality.GOOD, a.residualCents,
             midi, buildSlice(spec, a, target), partialCount = a.partials.size, partials = completeHarmonics(spec, a),
-            settled = drift != null || target >= DRIFT_MAX_HZ
+            settled = drift != null || target >= DRIFT_MAX_HZ,
+            unison = buildUnison(a, target, midi)
         )
+    }
+
+    // Widok strun chóru liczony najwyżej co ~0,35 s (kopiowanie kilku sekund próbek i widmo nie są darmowe).
+    private var unisonCache: UnisonView? = null
+    private var unisonCacheMidi = 0
+    private var unisonCacheAt = 0L
+
+    /**
+     * Rozdzielone struny unisonu z odcinka dźwięku od ostatniego uderzenia (maks. 3 s). Wybierany jest najwyższy
+     * alikwot (do 4 kHz), który jest jeszcze wyraźny, bo przy tym samym rozstrojeniu w centach struny są
+     * wtedy najdalej od siebie w Hz. Zero osi = częstotliwość docelowa tego alikwotu.
+     */
+    private fun buildUnison(a: StringAnalysis, targetF0: Double, midi: Int): UnisonView? {
+        val now = System.nanoTime()
+        if (midi == unisonCacheMidi && now - unisonCacheAt < 350_000_000L) return unisonCache
+        unisonCacheMidi = midi; unisonCacheAt = now
+        val strongest = a.partials.filter { it.n <= 10 }.maxOfOrNull { it.amplitude } ?: return null.also { unisonCache = null }
+        var pick: Partial? = null
+        for (p in a.partials) {
+            if (p.n > 10 || p.amplitude < 0.3 * strongest) continue
+            val c = p.n * targetF0 * sqrt(1.0 + a.inharmonicityB * p.n * p.n)
+            if (c > 4000.0) continue
+            if (pick == null || p.n > pick.n) pick = p
+        }
+        val pk = pick ?: return null.also { unisonCache = null }
+        val center = pk.n * targetF0 * sqrt(1.0 + a.inharmonicityB * pk.n * pk.n)
+        val seg = unisonSegment()
+        unisonCache = if (seg == null) null else UnisonSpectrum.compute(seg, rate(), center, pk.n)
+        return unisonCache
+    }
+
+    /** Odcinek dźwięku od ostatniego uderzenia (bez ~0,1 s ataku), najwyżej 3 s; null, gdy krótszy niż minimum. */
+    private fun unisonSegment(): DoubleArray? {
+        val avail = capture.availableSamples
+        val len = min(avail, (4.0 * capture.sampleRate).toInt())
+        if (len < 8 * ONSET_BLOCK) return null
+        val full = capture.latestWindow(len)
+        val count = full.size / ONSET_BLOCK
+        val rms = DoubleArray(count) { k ->
+            var sum = 0.0
+            for (i in k * ONSET_BLOCK until (k + 1) * ONSET_BLOCK) sum += full[i] * full[i]
+            sqrt(sum / ONSET_BLOCK)
+        }
+        var maxRms = 0.0
+        for (v in rms) if (v > maxRms) maxRms = v
+        if (maxRms <= 0.0) return null
+        var onset = -1
+        for (k in count - 1 downTo 3) {
+            if (rms[k] >= 0.25 * maxRms && rms[k] > ONSET_RATIO * rms[k - 3]) { onset = k; break }
+        }
+        val maxLen = (3.0 * capture.sampleRate).toInt()
+        val start = if (onset >= 0) (onset + 4) * ONSET_BLOCK else max(0, full.size - maxLen)
+        if (full.size - start < UnisonSpectrum.MIN_SECONDS * capture.sampleRate) return null
+        return full.copyOfRange(max(start, full.size - maxLen), full.size)
     }
 
     /**

@@ -194,6 +194,9 @@ class StretchCurve private constructor(
         const val FIRST = 21   // A0
         const val LAST = 108   // C8
 
+        /** Pół szerokości płynnego przejścia reguły oktaw na granicach rejestrów (nut). */
+        const val SMOOTH_HALF_WIDTH = 6
+
         /** Reguła domyślna: bas 6:3, niski środek i środek 4:2, sopran (od F5) 2:1. Do dostrojenia na ucho/instrumencie. */
         val DEFAULT_RULE = OctaveRule { lower ->
             when {
@@ -215,10 +218,36 @@ class StretchCurve private constructor(
             profile: BProfile = BProfile(emptyMap()),
             rule: OctaveRule = DEFAULT_RULE,
             overrides: Map<Int, Double> = emptyMap(),
-            anchors: DoubleArray? = null   // gotowa temperacja F3..E4 (MIDI 53..64), np. z TemperamentPlan
+            anchors: DoubleArray? = null,  // gotowa temperacja F3..E4 (MIDI 53..64), np. z TemperamentPlan
+            smooth: Int = SMOOTH_HALF_WIDTH
         ): StretchCurve {
             val f = DoubleArray(LAST - FIRST + 1)
             fun idx(m: Int) = m - FIRST
+
+            /**
+             * Rozciągnięcie oktawy od dolnej nuty [lower] (w ct nad 2:1). Gdy w pobliżu zmienia się
+             * reguła (granica rejestrów), szerokość oktawy przechodzi płynnie: jest średnią szerokości
+             * oktaw nut od lower-smooth do lower+smooth, każdej wg jej własnej reguły i jej B
+             * (liniowe przejście, bez skoku). Z dala od granic i przy q = 0 (4:1) wynik jest dokładny.
+             */
+            fun octaveStretchAt(lower: Int): Double {
+                val q0 = rule.q(lower)
+                val exact = PartialOffsets.octaveStretch(profile.b(lower), profile.b(lower + 12), q0.coerceAtLeast(1))
+                if (smooth <= 0 || q0 == 0) return exact
+                var changes = false
+                for (j in -smooth..smooth) {
+                    val q = rule.q((lower + j).coerceIn(FIRST, LAST - 12))
+                    if (q == 0) return exact
+                    if (q != q0) changes = true
+                }
+                if (!changes) return exact
+                var sum = 0.0; var n = 0
+                for (j in -smooth..smooth) {
+                    val l = (lower + j).coerceIn(FIRST, LAST - 12)
+                    sum += PartialOffsets.octaveStretch(profile.b(l), profile.b(l + 12), rule.q(l)); n++
+                }
+                return sum / n
+            }
 
             // Oktawa odniesienia: albo gotowa temperacja F3..E4, albo C4..B4 wg [temperament].
             val baseLo: Int; val baseHi: Int
@@ -235,10 +264,7 @@ class StretchCurve private constructor(
             }
             // W dół: dźwięk dolny wynika z górnego o oktawę wyżej (4:1 nie dotyczy basu: wtedy 2:1).
             for (m in baseLo - 1 downTo FIRST) {
-                val upper = m + 12
-                val q = rule.q(m).coerceAtLeast(1); val p = 2 * q
-                val bl = profile.b(m); val bu = profile.b(upper)
-                f[idx(m)] = q * f[idx(upper)] * sqrt(1 + bu * q * q) / (p * sqrt(1 + bl * p * p))
+                f[idx(m)] = f[idx(m + 12)] / 2.0 * 2.0.pow(-octaveStretchAt(m) / 1200.0)
             }
             // W górę: dźwięk górny wynika z dolnego o oktawę niżej. q = 0 oznacza podwójną oktawę 4:1:
             // 4. alikwot dźwięku o dwie oktawy niższego zgrany z podstawową górnego.
@@ -250,9 +276,7 @@ class StretchCurve private constructor(
                     val l2 = m - 24
                     f[idx(m)] = 4.0 * f[idx(l2)] * sqrt(1 + profile.b(l2) * 16.0)
                 } else {
-                    val p = 2 * q
-                    val bl = profile.b(lower)
-                    f[idx(m)] = p * f[idx(lower)] * sqrt(1 + bl * p * p) / (q * sqrt(1 + bu * q * q))
+                    f[idx(m)] = 2.0 * f[idx(lower)] * 2.0.pow(octaveStretchAt(lower) / 1200.0)
                 }
             }
             return StretchCurve(a4, temperament, f, overrides)

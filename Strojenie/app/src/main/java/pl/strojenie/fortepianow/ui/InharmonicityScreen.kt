@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -114,6 +115,17 @@ fun InharmonicityScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) 
                     color = if (isMeasured) pal.text else pal.dim, fontSize = 20.sp,
                     modifier = Modifier.padding(start = 14.dp).weight(1f)
                 )
+                // "Pomiar": dopóki nie zostanie włączony, krzywa nie jest mierzona.
+                Box(
+                    Modifier.height(36.dp)
+                        .background(if (st.measuring) pal.red else pal.pill, RoundedCornerShape(18.dp))
+                        .clickable { vm.toggleMeasuring() }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Pomiar", color = if (st.measuring) Color.White else pal.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(Modifier.width(8.dp))
                 // "Zastosuj": dopiero teraz silnik korzysta ze zmierzonych B i dopasowanej krzywej.
                 val dirty = st.measuredB != st.appliedB || st.octaveAuto != st.appliedAuto ||
                     (!st.octaveAuto && st.octaveRule != st.appliedRule)

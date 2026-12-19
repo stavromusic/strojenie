@@ -69,32 +69,28 @@ fun noteLabel(midi: Int): String = NAMES[midi % 12] + (midi / 12 - 1)
 fun MainScreen(vm: TunerViewModel) {
     val st by vm.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
-    // Tryb Auto: czujnik światła w telefonie (ciemno -> noc, jasno -> dzień, z histerezą).
-    // Gdy telefon nie ma czujnika, obowiązuje motyw systemu.
+    // Tryb Auto: noc od zachodu do wschodu słońca według lokalizacji i czasu telefonu (sprawdzane co minutę).
     val ctx = LocalContext.current
-    var lightNight by remember { mutableStateOf<Boolean?>(null) }
-    DisposableEffect(Unit) {
-        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = sm?.getDefaultSensor(Sensor.TYPE_LIGHT)
-        var smooth = -1f
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(e: SensorEvent) {
-                val lux = e.values[0]
-                smooth = if (smooth < 0f) lux else smooth + (lux - smooth) * 0.2f
-                val cur = lightNight
-                if (cur == null) lightNight = smooth < 40f
-                else if (!cur && smooth < 25f) lightNight = true
-                else if (cur && smooth > 60f) lightNight = false
-            }
-            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+    val locPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { }
+    var sunNight by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(st.theme) {
+        if (st.theme != ThemeMode.AUTO) return@LaunchedEffect
+        if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            locPermission.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
         }
-        if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-        onDispose { sm?.unregisterListener(listener) }
+        while (true) {
+            val (lat, lon) = SunTimes.location(ctx)
+            sunNight = SunTimes.isNight(System.currentTimeMillis(), lat, lon)
+            kotlinx.coroutines.delay(60_000L)
+        }
     }
     val dark = when (st.theme) {
         ThemeMode.NIGHT -> true
         ThemeMode.DAY -> false
-        ThemeMode.AUTO -> lightNight ?: systemDark
+        ThemeMode.AUTO -> sunNight ?: systemDark
     }
     val pal = paletteFor(st.skin, dark)
 
@@ -169,7 +165,7 @@ fun MainScreen(vm: TunerViewModel) {
                         Box(Modifier.width(8.dp))
                         IconPill {
                             IconButton(IconType.TEMPER, active = false) { screen = 2 }
-                            IconButton(IconType.INHARM, active = false) { vm.startMeasuring(); screen = 1 }
+                            IconButton(IconType.INHARM, active = false) { screen = 1 }
                             IconButton(IconType.MORE, active = false) { menu = true }
                         }
                     }
@@ -209,7 +205,8 @@ fun MainScreen(vm: TunerViewModel) {
                         )
                     } else Box(side.fillMaxSize().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
                         SpectrumPanel(
-                            slice = if (good) r!!.slice else null, stale = stale, hint = hint,
+                            slice = if (good) r!!.slice else null, unison = if (good) r!!.unison else null, noteKey = shownMidi,
+                            stale = stale, hint = hint,
                             modifier = Modifier.fillMaxSize()
                         )
                         LevelMeter(
@@ -336,6 +333,12 @@ private fun SettingsDialog(st: TunerState, vm: TunerViewModel, onInstruments: ()
                 Chip("Kalibruj 440 Hz", false) { vm.calibrate440() }
                 Chip("Zeruj kalibrację", false) { vm.resetCalibration() }
             }
+            // Wynik kalibracji (dane, nie opis): aktualna poprawka i komunikat po użyciu przycisku.
+            Text(
+                (if (st.calibMsg.isNotEmpty()) st.calibMsg + "   " else "") +
+                    "Poprawka: " + String.format(PL, "%+.2f ¢", st.calibCents),
+                color = pal.dim, fontSize = 14.sp
+            )
             Chip("Instrumenty", false) { onInstruments() }
             Chip("Wyczyść pomiary B", false) { vm.clearB() }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("Gotowe", true, onClose) }
