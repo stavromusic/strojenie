@@ -564,10 +564,15 @@ class TuningSession(private val capture: AudioSource) {
         )
     }
 
-    // Widok strun chóru liczony najwyżej co ~0,35 s (kopiowanie kilku sekund próbek i widmo nie są darmowe).
+    // Widok strun chóru: liczony najwyżej co ~0,35 s, dla jednego uderzenia dopracowywany do 2 s dźwięku,
+    // a potem zamrożony (dalej dźwięk tylko wygasa, a widok ma się już nie zmieniać). Nowe uderzenie = nowy widok.
     private var unisonCache: UnisonView? = null
     private var unisonCacheMidi = 0
     private var unisonCacheAt = 0L
+    private var unisonOnsetMs = 0L
+    private val UNISON_FREEZE_SEC = 2.0
+
+    private class UnisonSeg(val onsetMs: Long, val samples: DoubleArray?)
 
     /**
      * Rozdzielone struny unisonu z odcinka dźwięku od ostatniego uderzenia (maks. 3 s). Wybierany jest najwyższy
@@ -575,26 +580,38 @@ class TuningSession(private val capture: AudioSource) {
      * wtedy najdalej od siebie w Hz. Zero osi = częstotliwość docelowa tego alikwotu.
      */
     private fun buildUnison(a: StringAnalysis, targetF0: Double, midi: Int): UnisonView? {
+        if (midi != unisonCacheMidi) { unisonCache = null; unisonOnsetMs = 0L; unisonCacheMidi = midi; unisonCacheAt = 0L }
         val now = System.nanoTime()
-        if (midi == unisonCacheMidi && now - unisonCacheAt < 350_000_000L) return unisonCache
-        unisonCacheMidi = midi; unisonCacheAt = now
-        val strongest = a.partials.filter { it.n <= 10 }.maxOfOrNull { it.amplitude } ?: return null.also { unisonCache = null }
-        var pick: Partial? = null
-        for (p in a.partials) {
-            if (p.n > 10 || p.amplitude < 0.3 * strongest) continue
-            val c = p.n * targetF0 * sqrt(1.0 + a.inharmonicityB * p.n * p.n)
-            if (c > 4000.0) continue
-            if (pick == null || p.n > pick.n) pick = p
-        }
-        val pk = pick ?: return null.also { unisonCache = null }
-        val center = pk.n * targetF0 * sqrt(1.0 + a.inharmonicityB * pk.n * pk.n)
+        if (now - unisonCacheAt < 350_000_000L) return unisonCache
+        unisonCacheAt = now
         val seg = unisonSegment()
-        unisonCache = if (seg == null) null else UnisonSpectrum.compute(seg, rate(), center, pk.n)
+        // Brak uderzenia w ostatnich 4 s: dźwięk już tylko wygasa, zostaje ostatni widok.
+        if (seg == null || seg.onsetMs == 0L) return unisonCache
+        val same = unisonCache != null && kotlin.math.abs(seg.onsetMs - unisonOnsetMs) < 300L
+        if (!same) { unisonCache = null; unisonOnsetMs = seg.onsetMs }
+        val cur = unisonCache
+        if (same && cur != null && cur.seconds >= UNISON_FREEZE_SEC) return cur
+        val samples = seg.samples ?: return unisonCache
+        val n = if (same && cur != null) cur.partial else {
+            val strongest = a.partials.filter { it.n <= 10 }.maxOfOrNull { it.amplitude } ?: return unisonCache
+            var pick: Partial? = null
+            for (p in a.partials) {
+                if (p.n > 10 || p.amplitude < 0.3 * strongest) continue
+                if (p.n * targetF0 * sqrt(1.0 + a.inharmonicityB * p.n * p.n) > 4000.0) continue
+                if (pick == null || p.n > pick.n) pick = p
+            }
+            (pick ?: return unisonCache).n
+        }
+        val center = n * targetF0 * sqrt(1.0 + a.inharmonicityB * n * n)
+        UnisonSpectrum.compute(samples, rate(), center, n)?.let { unisonCache = it }
         return unisonCache
     }
 
-    /** Odcinek dźwięku od ostatniego uderzenia (bez ~0,1 s ataku), najwyżej 3 s; null, gdy krótszy niż minimum. */
-    private fun unisonSegment(): DoubleArray? {
+    /**
+     * Ostatnie uderzenie z ostatnich 4 s: czas jego początku (ms, zegar systemowy; 0 = brak uderzenia) oraz odcinek
+     * dźwięku od niego (bez ~0,1 s ataku, najwyżej 3 s) albo null, gdy odcinek jest jeszcze krótszy niż minimum.
+     */
+    private fun unisonSegment(): UnisonSeg? {
         val avail = capture.availableSamples
         val len = min(avail, (4.0 * capture.sampleRate).toInt())
         if (len < 8 * ONSET_BLOCK) return null
@@ -612,10 +629,16 @@ class TuningSession(private val capture: AudioSource) {
         for (k in count - 1 downTo 3) {
             if (rms[k] >= 0.25 * maxRms && rms[k] > ONSET_RATIO * rms[k - 3]) { onset = k; break }
         }
+        if (onset < 0) return UnisonSeg(0L, null)
+        // Jak przy analizie nuty: zbyt ciche narastanie (garb w wygasającym ogonie, szmer) nie jest uderzeniem.
+        var level = 0.0
+        for (k in onset until min(count, onset + 4)) if (rms[k] > level) level = rms[k]
+        if (level < max(ONSET_NOISE_MARGIN * noiseFloor(), ONSET_MIN_REL * typicalOnset)) return UnisonSeg(0L, null)
+        val onsetMs = System.currentTimeMillis() - ((full.size - onset * ONSET_BLOCK) * 1000.0 / capture.sampleRate).toLong()
         val maxLen = (3.0 * capture.sampleRate).toInt()
-        val start = if (onset >= 0) (onset + 4) * ONSET_BLOCK else max(0, full.size - maxLen)
-        if (full.size - start < UnisonSpectrum.MIN_SECONDS * capture.sampleRate) return null
-        return full.copyOfRange(max(start, full.size - maxLen), full.size)
+        val start = (onset + 4) * ONSET_BLOCK
+        if (full.size - start < UnisonSpectrum.MIN_SECONDS * capture.sampleRate) return UnisonSeg(onsetMs, null)
+        return UnisonSeg(onsetMs, full.copyOfRange(max(start, full.size - maxLen), full.size))
     }
 
     /**

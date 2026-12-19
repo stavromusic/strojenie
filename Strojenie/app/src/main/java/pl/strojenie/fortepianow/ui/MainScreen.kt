@@ -206,7 +206,7 @@ fun MainScreen(vm: TunerViewModel) {
                         )
                     } else Box(side.fillMaxSize().padding(horizontal = if (landscape) 6.dp else 0.dp)) {
                         SpectrumPanel(
-                            slice = if (good) r!!.slice else null, unison = if (good) r!!.unison else null, noteKey = shownMidi,
+                            slice = if (good) r!!.slice else null, unison = if (good) r!!.unison else null,
                             stale = stale, hint = hint,
                             modifier = Modifier.fillMaxSize()
                         )

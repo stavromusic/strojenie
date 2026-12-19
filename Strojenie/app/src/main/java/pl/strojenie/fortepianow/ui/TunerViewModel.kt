@@ -239,19 +239,25 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     private var tone: ToneGenerator? = null
     private var trainerTone: ToneGenerator? = null
 
-    /** Trener dudnień: dwa czyste tony 880 Hz i 880 Hz + [beat], by osłuchać się z daną szybkością dudnień. */
-    fun startTrainer(beat: Double) {
+    /**
+     * Trener dudnień: dwa czyste tony. Pierwszy to alikwot dźwięku odniesienia ([baseHz]), drugi leży o [beat] Hz wyżej,
+     * czyli tak, jak alikwot nastawianego dźwięku, gdy interwał ma zadane dudnienia.
+     */
+    fun startTrainer(baseHz: Double, beat: Double) {
         if (trainerTone != null) return
         if (tone != null) { tone?.stop(); tone = null; _state.update { it.copy(tone = false) } }
         val g = ToneGenerator()
-        if (g.start(880.0, 0.5f)) {
-            g.setSecondFrequency(880.0 + beat)
+        if (g.start(baseHz, 0.5f)) {
+            g.setSecondFrequency(baseHz + beat)
             trainerTone = g
             _state.update { it.copy(trainer = true) }
         }
     }
 
-    fun setTrainerBeat(beat: Double) { trainerTone?.setSecondFrequency(880.0 + beat) }
+    fun setTrainer(baseHz: Double, beat: Double) {
+        trainerTone?.setFrequency(baseHz)
+        trainerTone?.setSecondFrequency(baseHz + beat)
+    }
 
     fun stopTrainer() {
         trainerTone?.stop(); trainerTone = null
@@ -499,10 +505,10 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Pasma stroboskopu żyją, dopóki analiza dźwięku trwa (także w ogonie wybrzmiewania) i mikrofon wciąż coś słyszy.
         if (r.quality == Quality.GOOD && !r.stale && r.settled) lastLiveAt = now
-        val lv = session?.micLevel()
-        val sounding = lv == null || lv.signalDb > lv.floorDb + 3.0
+        // (Poziom mikrofonu względem szumu nie jest tu sprawdzany: szum liczony jest z ostatnich sekund, więc wybrzmiewający
+        // ton sam stawał się "szumem" i pasma gasły po ok. sekundzie.)
         if (tailKeep) lastLiveAt = now
-        val live = now - lastLiveAt < 1500L && (sounding || tailKeep)
+        val live = now - lastLiveAt < 1500L
         val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
         _state.update { it.copy(reading = shown, midi = midi, strobeLive = live, harmonics = newHarmonics ?: it.harmonics,
             harmonicsMidi = if (newHarmonics != null) newHarmMidi else it.harmonicsMidi) }

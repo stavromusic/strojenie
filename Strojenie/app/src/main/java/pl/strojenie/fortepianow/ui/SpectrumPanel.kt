@@ -37,60 +37,32 @@ private val PL = Locale("pl", "PL")
 /** Domyślny i największy widoczny zakres: ±260 ct wokół częstotliwości docelowej. */
 private const val FULL = 260f
 
+/** Stała skala domyślna: ±40 ct (struny chóru są wąskimi, rozdzielonymi pikami); szczypanie zmienia ją ręcznie. */
+private const val DEFAULT_HALF = 40f
+
 /**
  * Widmo wokół mierzonego alikwotu: oś pozioma w centach (dół) i w Hz (góra). Szczypanie zbliża,
- * przeciągnięcie przesuwa, podwójne dotknięcie przywraca ±260 ct. Czerwona kreska pośrodku jest
+ * przeciągnięcie przesuwa, podwójne dotknięcie przywraca stałą skalę ±40 ct. Czerwona kreska pośrodku jest
  * stała i oznacza częstotliwość docelową; widmo przesuwa się względem niej wraz z wysokością dźwięku.
  */
 @Composable
 fun SpectrumPanel(
     slice: SpectrumSlice?,
     unison: UnisonView? = null,
-    noteKey: Int = 0,
     stale: Boolean,
     hint: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val pal = LocalPalette.current
     val measurer = rememberTextMeasurer()
-    var half by remember { mutableFloatStateOf(FULL) }     // połowa widocznego zakresu, ct
+    var half by remember { mutableFloatStateOf(DEFAULT_HALF) }     // połowa widocznego zakresu, ct
     var mid by remember { mutableFloatStateOf(0f) }        // środek widocznego zakresu, ct
-    // Ręczna zmiana widoku (szczypanie, podwójne dotknięcie) wyłącza automatyczne przybliżenie na struny chóru
-    // do następnej nuty.
-    var touched by remember { mutableStateOf(false) }
-    LaunchedEffect(noteKey) {
-        // Nowa nuta: widok wraca do szerokiego, ręczne ustawienia przestają obowiązywać.
-        touched = false
-        if (half < FULL) {
-            val h0 = half; val m0 = mid
-            animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(200)) { t, _ ->
-                half = h0 + (FULL - h0) * t; mid = m0 * (1f - t)
-            }
-        }
-    }
-    // Automatyczne przybliżenie: zakres dobierany do odległości najdalszej struny od zera.
-    val autoHalf: Float? = unison?.let { u ->
-        if (u.peaks.isEmpty()) null else {
-            val far = u.peaks.maxOf { abs(it.cents) }.toFloat()
-            val need = far * 1.5f + 2f
-            floatArrayOf(6f, 12f, 25f, 50f).firstOrNull { it >= need } ?: 60f
-        }
-    }
-    LaunchedEffect(autoHalf, touched) {
-        if (autoHalf != null && !touched) {
-            val h0 = half; val m0 = mid
-            animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(250)) { t, _ ->
-                half = h0 + (autoHalf - h0) * t; mid = m0 * (1f - t)
-            }
-        }
-    }
 
     Canvas(
         modifier
             .clipToBounds()
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
-                    touched = true
                     val w = size.width.toFloat()
                     val newHalf = (half / zoom).coerceIn(4f, FULL)
                     // Punkt pod palcami zostaje w miejscu.
@@ -101,7 +73,7 @@ fun SpectrumPanel(
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { touched = true; half = FULL; mid = 0f })
+                detectTapGestures(onDoubleTap = { half = DEFAULT_HALF; mid = 0f })
             }
     ) {
         val w = size.width
@@ -179,7 +151,7 @@ fun SpectrumPanel(
             val cc = -rangeC + 2f * rangeC * i / (n - 1)
             val x = xOf(cc)
             if (x < -4f || x > w + 4f) continue
-            val y = baseY - (v[i] * v[i] * v[i]) * plotH   // sześcian zwęża pik, by był jedną ostrą kreską
+            val y = baseY - (if (useUnison) v[i] * v[i] * v[i] * v[i] else v[i] * v[i] * v[i]) * plotH   // potęga zwęża pik, by był ostrą kreską
             if (!started) { line.moveTo(x, y); started = true }
             else { line.lineTo(x, y) }
         }
@@ -194,7 +166,7 @@ fun SpectrumPanel(
             unison!!.peaks.forEachIndexed { k, pk ->
                 val px = xOf(pk.cents.toFloat())
                 if (px < 0f || px > w) return@forEachIndexed
-                val py = baseY - (pk.rel.toFloat().let { it * it * it }) * plotH
+                val py = baseY - (pk.rel.toFloat().let { it * it * it * it }) * plotH
                 drawLine(pal.accent.copy(alpha = 0.6f * amp), Offset(floor(px) + 0.5f, py), Offset(floor(px) + 0.5f, baseY), 1f)
                 drawCircle(pal.accent.copy(alpha = amp), 3.5.dp.toPx(), Offset(px, py))
                 val label = String.format(PL, "%+.1f", pk.cents)

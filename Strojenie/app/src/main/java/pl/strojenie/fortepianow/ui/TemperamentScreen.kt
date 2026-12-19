@@ -97,13 +97,21 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
     var trainBeat by remember(idx) { mutableFloatStateOf(0f) }
     val onChecks = idx == steps.size          // ostatnia strona: kontrola ciągu tercji wielkich
     val step = steps[idx.coerceAtMost(steps.size - 1)]
-    LaunchedEffect(idx) {
-        trainBeat = (if (step.beats > 0.0) step.beats else 6.5).toFloat()
-        if (st.trainer) vm.setTrainerBeat(trainBeat.toDouble())
-    }
-
     /** Cel dźwięku wg temperacji (Hz); dla E3 z krzywej strojenia (oktawa wg reguły). */
     fun planHz(m: Int): Double = if (m in TemperamentPlan.FIRST..TemperamentPlan.LAST) plan[m - TemperamentPlan.FIRST] else tuning.targetHz(m)
+
+    // Ton trenera: alikwot dźwięku odniesienia, który w tym interwale dudni z alikwotem nastawianego dźwięku
+    // (kwarta 4:3: 4. alikwot dolnego; kwinta 3:2: 2. alikwot górnego; oktawa q:2q: q-ty alikwot odniesienia),
+    // z nieharmonicznością B tej struny. Drugi ton jest o wybrane dudnienia wyżej.
+    val refN = when (step.kind) { Kind.FOURTH_WIDE -> 4; Kind.FIFTH_NARROW -> 2; else -> step.octaveQ.coerceAtLeast(1) }
+    val trainBase = (st.f0Seen[step.ref] ?: planHz(step.ref)) * refN * sqrt(1.0 + bOf(step.ref) * refN * refN)
+    LaunchedEffect(idx) {
+        trainBeat = (if (step.beats > 0.0) step.beats else 6.5).toFloat()
+        if (st.trainer) vm.setTrainer(trainBase, trainBeat.toDouble())
+    }
+    // Zagranie dźwięku odniesienia poprawia jego częstotliwość: ton trenera podąża za nią (suwak zostaje).
+    LaunchedEffect(Math.round(trainBase)) { if (st.trainer) vm.setTrainer(trainBase, trainBeat.toDouble()) }
+
 
     // Pomiar na żywo dźwięku nastawianego w tym kroku.
     val r = st.reading
@@ -233,13 +241,13 @@ fun TemperamentScreen(st: TunerState, vm: TunerViewModel, onBack: () -> Unit) {
             // Trener dudnień: dwa czyste tony o różnicy równej wybranym dudnieniom.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Nav(if (st.trainer) "■" else "▶", true) {
-                    if (st.trainer) vm.stopTrainer() else vm.startTrainer(trainBeat.toDouble())
+                    if (st.trainer) vm.stopTrainer() else vm.startTrainer(trainBase, trainBeat.toDouble())
                 }
                 Slider(
                     value = trainBeat,
                     onValueChange = {
                         trainBeat = (Math.round(it * 20.0) / 20.0).toFloat()
-                        vm.setTrainerBeat(trainBeat.toDouble())
+                        vm.setTrainer(trainBase, trainBeat.toDouble())
                     },
                     valueRange = 0.5f..12f,
                     colors = SliderDefaults.colors(
