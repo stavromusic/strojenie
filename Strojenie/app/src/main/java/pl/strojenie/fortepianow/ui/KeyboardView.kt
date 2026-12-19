@@ -68,6 +68,20 @@ object KeyLayout {
     fun center(midi: Int): Float =
         if (!isBlack(midi)) whiteIndex(midi) + 0.5f else whiteIndex(midi) + 1f + blackShift(midi)
 
+    /**
+     * Środek widocznej górnej części klawisza (między czarnymi klawiszami) w jednostkach białego klawisza.
+     * Dla czarnego klawisza: jego środek. Czarny klawisz ma szerokość 0,6 białego.
+     */
+    fun topCenter(midi: Int): Float {
+        if (isBlack(midi)) return center(midi)
+        val n = whiteIndex(midi).toFloat()
+        var l = n
+        var r = n + 1f
+        if (midi - 1 >= FIRST && isBlack(midi - 1)) l = center(midi - 1) + 0.3f
+        if (midi + 1 <= LAST && isBlack(midi + 1)) r = center(midi + 1) - 0.3f
+        return (l + r) / 2f
+    }
+
     /** Położenie ciągłej wysokości dźwięku [midiF] (np. 72,3) w jednostkach białego klawisza; null poza klawiaturą. */
     fun xOf(midiF: Double): Float? {
         if (midiF < FIRST - 0.5 || midiF > LAST + 0.5) return null

@@ -28,6 +28,7 @@ import pl.strojenie.fortepianow.engine.TuningSession
 
 data class TunerState(
     val reading: Reading? = null,
+    val strobeLive: Boolean = false,    // pasma stroboskopu: dźwięk wciąż brzmi i jest analizowany
     val harmonicsMidi: Int = 0,         // klawisz, do którego należą harmoniczne
     val harmonics: List<pl.strojenie.fortepianow.engine.Partial> = emptyList(),   // harmoniczne ostatniej nuty (zostają do następnego dźwięku)
     val midi: Int = 0,                  // ostatnio rozpoznany albo zablokowany klawisz (0 = brak)
@@ -312,14 +313,22 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleFreeze() = _state.update { it.copy(frozen = !it.frozen) }
 
     /** Dotknięcie klawisza blokuje go; ponowne dotknięcie tego samego wraca do rozpoznawania. */
+    /** Dotknięcie klawisza tylko wybiera dźwięk (nie blokuje). Blokada dopiero ikoną kłódki. */
     fun tapKey(midi: Int) {
         lastGood = null
         _state.update {
-            if (it.lockedMidi == midi) it.copy(lockedMidi = null)
-            else it.copy(lockedMidi = midi, midi = midi, reading = null, harmonics = emptyList(), harmonicsMidi = 0)
+            if (it.lockedMidi != null) it.copy(lockedMidi = midi, midi = midi, reading = null)   // zablokowany: przenosi blokadę
+            else it.copy(midi = midi, reading = null)
         }
         session?.reset()
         tone?.setFrequency(toneHz())
+    }
+
+    /** Kłódka: blokuje aktualnie wybrany/odczytany dźwięk. */
+    fun lock() {
+        val m = _state.value.midi
+        if (m == 0) return
+        _state.update { it.copy(lockedMidi = m) }
     }
 
     fun unlock() {
@@ -384,6 +393,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var peakMidi = 0
+    private var lastLiveAt = 0L
     private var peakSnr = 0.0
 
     private fun onReading(r: Reading) {
@@ -439,8 +449,13 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             val g = lastGood
             if (g != null && (s.lockedMidi == null || s.lockedMidi == g.midi)) shown = g.copy(stale = true)
         }
+        // Pasma stroboskopu żyją, dopóki analiza dźwięku trwa (także w ogonie wybrzmiewania) i mikrofon wciąż coś słyszy.
+        if (r.quality == Quality.GOOD && !r.stale && r.settled) lastLiveAt = now
+        val lv = session?.micLevel()
+        val sounding = lv == null || lv.signalDb > lv.floorDb + 3.0
+        val live = now - lastLiveAt < 1500L && sounding
         val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
-        _state.update { it.copy(reading = shown, midi = midi, harmonics = newHarmonics ?: it.harmonics,
+        _state.update { it.copy(reading = shown, midi = midi, strobeLive = live, harmonics = newHarmonics ?: it.harmonics,
             harmonicsMidi = if (newHarmonics != null) newHarmMidi else it.harmonicsMidi) }
     }
 

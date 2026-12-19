@@ -130,7 +130,7 @@ fun MainScreen(vm: TunerViewModel) {
             val hzShown: Double = if (good) targetHz * Math.pow(2.0, r!!.cents / 1200.0) else targetHz
             val stale = good && r!!.stale
             // Pasma stroboskopu tylko dla żywego, ustalonego dźwięku; po analizie znikają (zostaje wskazówka).
-            val live = good && !r!!.stale && r.settled
+            val live = good && st.strobeLive
             val harmA = if (harmMode == 2) baseA else st.harmonics
             val harmB = if (harmMode == 2 && st.harmonicsMidi != baseMidi) st.harmonics else emptyList()
             val harmonicsLeft: Float? = (harmA + harmB).filter { it.n == 1 }.minOfOrNull { it.freq }?.let { f1 ->
@@ -153,7 +153,7 @@ fun MainScreen(vm: TunerViewModel) {
                         IconPill {
                             IconButton(if (st.lockedMidi != null) IconType.LOCK else IconType.LOCK_OPEN,
                                 active = st.lockedMidi != null) {
-                                if (st.lockedMidi != null) vm.unlock()
+                                if (st.lockedMidi != null) vm.unlock() else vm.lock()
                             }
                             IconButton(IconType.STROBE, active = !strobeBands) { strobeBands = !strobeBands }
                             IconButton(
@@ -188,7 +188,7 @@ fun MainScreen(vm: TunerViewModel) {
                 // ----- Strobo -----
                 StrobeView(
                     cents = cents, stale = stale, zoom = strobeZoom, onZoom = { strobeZoom = it }, bands = strobeBands && live,
-                    modifier = Modifier.fillMaxWidth().height(if (landscape) 62.dp else 84.dp)
+                    modifier = Modifier.fillMaxWidth().height(if (landscape) (if (harmonics) 46.dp else 62.dp) else 84.dp)
                 )
                 Box(Modifier.fillMaxWidth().height(if (landscape) 4.dp else 28.dp), contentAlignment = Alignment.Center) {
                     // Częstotliwość docelowa wybranej nuty (przy zmierzonej wartości widać ją w nagłówku).
