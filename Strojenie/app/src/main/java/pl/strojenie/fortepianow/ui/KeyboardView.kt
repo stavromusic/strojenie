@@ -249,7 +249,7 @@ fun KeyboardView(
         val H = size.height
         val onePx = 1f
         val gap = max(1f, (dens * 0.75f).roundToInt().toFloat())
-        drawRect(pal.keyGap)
+        drawRect(Color(0xFF151516))
 
         val whiteTop = if (pal.dark) Color(0xFFD9DAD8) else Color(0xFFFFFFFF)
         val whiteBot = if (pal.dark) Color(0xFFB4B6B5) else Color(0xFFDADBDF)
@@ -263,10 +263,14 @@ fun KeyboardView(
         val activeAlpha = if (dimmed) 0.55f else 1f
         val labelSize = if (w >= 22f * dens) 16.sp else if (w >= 13f * dens) 12.sp else 0.sp
 
-        // Białe klawisze.
-        val lipH = max(3f, H * 0.075f)               // przednia ścianka białego klawisza (u dołu)
+        // ----- Wygląd jak we wzorcu: płaskie białe klawisze rozdzielone ciemnymi liniami, czarne z obrysem i "stopką". -----
+        val sep = max(1.5f, w * 0.022f)                       // ciemna linia między białymi klawiszami
+        val wr = min(w * 0.07f, 5f * dens)                    // zaokrąglone dolne rogi białych klawiszy
         val first = max(0, floor(scroll / w).toInt())
         val last = min(KeyLayout.WHITE_COUNT - 1, floor((scroll + size.width) / w).toInt())
+        val bottom = H - max(1f, dens)
+        val numPx = (w * 0.5f).coerceIn(10f * dens, 26f * dens)
+        val numSize = if (w >= 11f * dens) (numPx / density).sp else 0.sp
         var n = -1
         for (m in KeyLayout.FIRST..KeyLayout.LAST) {
             if (KeyLayout.isBlack(m)) continue
@@ -276,60 +280,29 @@ fun KeyboardView(
             val x0 = (n * w - scroll).roundToInt().toFloat()
             val x1 = ((n + 1) * w - scroll).roundToInt().toFloat()
             val active = m == activeMidi
-            var top = if (active) accTop.copy(alpha = activeAlpha) else whiteTop
-            var bot = if (active) accBot.copy(alpha = activeAlpha) else whiteBot
+            var face = if (active) accTop.copy(alpha = activeAlpha) else whiteTop
             if (m == measureMidi && measureMidi != 0) {
-                if (measureDone) { top = doneTop; bot = doneBot }
-                else { top = lerp(top, redTop, blink); bot = lerp(bot, redBot, blink) }
+                face = if (measureDone) doneTop else lerp(face, redTop, blink)
             }
-            val kx = x0 + gap / 2f
-            val kw = x1 - x0 - gap
-            val lip = if (active) lipH * 0.45f else lipH      // wciśnięty klawisz ma niższą ściankę
-            val bottom = H - onePx
-            // Powierzchnia klawisza.
-            drawRoundRect(
-                Brush.verticalGradient(listOf(top, bot), startY = 0f, endY = H - lip),
-                topLeft = Offset(kx, -r), size = Size(kw, H + r - onePx), cornerRadius = CornerRadius(r, r)
-            )
-            // Przednia ścianka: ciemniejszy pas z jasną krawędzią u góry.
-            val front = Color(bot.red * 0.80f, bot.green * 0.80f, bot.blue * 0.80f, bot.alpha)
-            drawRect(front, Offset(kx, bottom - lip), Size(kw, (lip - r).coerceAtLeast(0f)))
-            drawRoundRect(front, Offset(kx, bottom - 2f * r), Size(kw, 2f * r), CornerRadius(r, r))
-            drawRect(Color.White.copy(alpha = 0.40f), Offset(kx, bottom - lip), Size(kw, max(1f, dens * 0.6f)))
-            // Boczne światło i cień: wypukłość klawisza.
-            drawRect(Color.White.copy(alpha = 0.30f), Offset(kx, 0f), Size(max(1f, dens * 0.6f), H - lip - r))
-            drawRect(Color.Black.copy(alpha = 0.12f), Offset(kx + kw - max(1f, dens * 0.6f), 0f), Size(max(1f, dens * 0.6f), H - lip - r))
-            if (m % 12 == 0 && labelSize.value > 0f) {
-                val txt = (m / 12 - 1).toString()
+            val kx = x0 + sep / 2f
+            val kw = x1 - x0 - sep
+            drawRoundRect(face, Offset(kx, -wr), Size(kw, bottom + wr), CornerRadius(wr, wr))
+            if (m % 12 == 0 && numSize.value > 0f) {
                 val st = TextStyle(
-                    fontSize = labelSize, fontWeight = FontWeight.Bold,
-                    color = if (active) Color.White else Color(0xFF86898D)
+                    fontSize = numSize, fontWeight = FontWeight.Medium,
+                    color = if (active || (m == measureMidi && measureMidi != 0)) Color.White else Color(0xFFA9ABAD)
                 )
-                val tl = measurer.measure(txt, st, maxLines = 1, softWrap = false)
+                val tl = measurer.measure((m / 12 - 1).toString(), st, maxLines = 1, softWrap = false)
                 drawText(tl, topLeft = Offset(
                     ((x0 + x1) / 2f - tl.size.width / 2f).roundToInt().toFloat(),
-                    H - lip - tl.size.height - 5f * dens
+                    (H * 0.80f - tl.size.height / 2f).roundToInt().toFloat()
                 ))
             }
         }
 
-        // Czarne klawisze.
-        val bh = H * 0.62f
+        // Czarne klawisze: ciemny obrys, ciemnoszara powierzchnia i węższa "stopka" u dołu.
+        val bh = (H * 0.60f).roundToInt().toFloat()
         val bw = w * 0.6f
-        // Cień czarnych klawiszy rzucony na białe.
-        n = -1
-        for (m in KeyLayout.FIRST..KeyLayout.LAST) {
-            if (!KeyLayout.isBlack(m)) { n++; continue }
-            val c = (n + 1) * w + KeyLayout.blackShift(m) * w - scroll
-            if (c + bw < 0f || c - bw > size.width) continue
-            val sh = w * 0.12f
-            val shH = bh + H * 0.08f
-            drawRect(
-                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.34f), Color.Black.copy(alpha = 0f)), startY = 0f, endY = shH),
-                topLeft = Offset((c - bw / 2f - sh * 0.35f).roundToInt().toFloat(), 0f),
-                size = Size(bw + sh * 1.5f, shH)
-            )
-        }
         n = -1
         for (m in KeyLayout.FIRST..KeyLayout.LAST) {
             if (!KeyLayout.isBlack(m)) { n++; continue }
@@ -337,37 +310,36 @@ fun KeyboardView(
             if (c + bw < 0f || c - bw > size.width) continue
             val x0 = (c - bw / 2f).roundToInt().toFloat()
             val x1 = (c + bw / 2f).roundToInt().toFloat()
+            val kw = x1 - x0
             val active = m == activeMidi
-            var fTop = if (active) accTop.copy(alpha = activeAlpha) else Color(0xFF4B4C51)
-            var fBot = if (active) accBot.copy(alpha = activeAlpha) else Color(0xFF2B2C30)
+            var fTop = if (active) accTop.copy(alpha = activeAlpha) else Color(0xFF3F3F42)
+            var fBot = if (active) accBot.copy(alpha = activeAlpha) else Color(0xFF2E2E31)
             if (m == measureMidi && measureMidi != 0) {
                 if (measureDone) { fTop = doneTop; fBot = doneBot }
                 else { fTop = lerp(fTop, redTop, blink); fBot = lerp(fBot, redBot, blink) }
             }
             val colored = active || (m == measureMidi && measureMidi != 0)
-            val lipTop = if (colored) Color(fBot.red * 0.75f, fBot.green * 0.75f, fBot.blue * 0.75f, fBot.alpha) else Color(0xFF1C1D20)
-            val lipBot = if (colored) Color(fBot.red * 0.45f, fBot.green * 0.45f, fBot.blue * 0.45f, fBot.alpha) else Color(0xFF09090A)
-            val br = max(1.5f, bw * 0.12f)
-            val lip = max(3f, bh * 0.17f) * (if (active) 0.45f else 1f)   // wciśnięty: niższa ścianka przednia
-            val inset = bw * 0.13f
-            val faceBottom = bh - lip
-            // Obrys (fazowanie).
-            drawRoundRect(Color(0xFF060607), Offset(x0, -br), Size(x1 - x0, bh + br), CornerRadius(br, br))
-            // Przednia ścianka w perspektywie: szerzej u dołu niż u góry.
-            val lipPath = Path().apply {
-                moveTo(x0 + inset, faceBottom); lineTo(x1 - inset, faceBottom)
-                lineTo(x1 - 1f, bh - 1f); lineTo(x0 + 1f, bh - 1f); close()
-            }
-            drawPath(lipPath, Brush.verticalGradient(listOf(lipTop, lipBot), startY = faceBottom, endY = bh))
+            val br = max(2f, kw * 0.14f)                         // zaokrąglenie dolnych rogów
+            val ins = max(1.5f, kw * 0.11f)                      // grubość obrysu
+            // Obrys.
+            drawRoundRect(Color(0xFF121213), Offset(x0, -br), Size(kw, bh + br), CornerRadius(br, br))
             // Górna powierzchnia.
-            drawRoundRect(
+            val faceBottom = bh * 0.80f
+            drawRect(
                 Brush.verticalGradient(listOf(fTop, fBot), startY = 0f, endY = faceBottom),
-                topLeft = Offset(x0 + inset, -br), size = Size(x1 - x0 - 2f * inset, faceBottom + br),
-                cornerRadius = CornerRadius(br * 0.8f, br * 0.8f)
+                Offset(x0 + ins, 0f), Size(kw - 2f * ins, faceBottom)
             )
-            // Połysk po lewej krawędzi powierzchni i jasna linia przy przejściu w ściankę.
-            drawRect(Color.White.copy(alpha = if (colored) 0.25f else 0.12f), Offset(x0 + inset, 0f), Size(max(1f, dens * 0.6f), faceBottom))
-            drawRect(Color.White.copy(alpha = if (colored) 0.30f else 0.16f), Offset(x0 + inset + 1f, faceBottom - max(1f, dens * 0.6f)), Size(x1 - x0 - 2f * inset - 2f, max(1f, dens * 0.6f)))
+            // Stopka: trapez, ciemniejszy, z jasną cienką obwódką.
+            val fi = ins * 1.35f
+            val footTop = faceBottom + max(1f, dens * 0.6f)
+            val footBot = bh - ins
+            val foot = Path().apply {
+                moveTo(x0 + fi, footTop); lineTo(x1 - fi, footTop)
+                lineTo(x1 - ins, footBot); lineTo(x0 + ins, footBot); close()
+            }
+            val footCol = if (colored) Color(fBot.red * 0.7f, fBot.green * 0.7f, fBot.blue * 0.7f, fBot.alpha) else Color(0xFF232326)
+            drawPath(foot, footCol)
+            drawPath(foot, if (colored) Color.White.copy(alpha = 0.3f) else Color(0xFF55565A), style = androidx.compose.ui.graphics.drawscope.Stroke(max(1f, dens * 0.6f)))
         }
 
         // Ramka zablokowanego klawisza.

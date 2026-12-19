@@ -246,6 +246,37 @@ class TuningSession(private val capture: AudioSource) {
         return MicLevel(db(rms), db(max(floor, 1e-5)), db(max(gate, 1e-5)))
     }
 
+    /**
+     * Czy w ogonie wybrzmiewania wciąż słychać ton trzymanej nuty: czy w widmie ostatnich ~0,37 s jest wyraźny pik
+     * (min. 4x ponad lokalne tło) w miejscu podstawowego lub 2.–3. alikwotu o częstotliwości [f0] (+-35 ct).
+     * Służy do utrzymania pasm stroboskopu, gdy zwykła analiza (wymaga kilku alikwotów) już nie działa.
+     */
+    fun tailAlive(f0: Double, b: Double): Boolean {
+        if (f0 <= 0.0 || capture.availableSamples < 16384) return false
+        val spec = Spectrum.from(capture.latestWindow(16384), rate(), 32768)
+        val m = spec.magnitude
+        for (n in 1..3) {
+            val f = n * f0 * sqrt(1.0 + b * n * n)
+            if (f > spec.sampleRate * 0.4) break
+            val lo = max(1, floor(f * 2.0.pow(-35.0 / 1200.0) / spec.binHz).toInt())
+            val hi = min(m.size - 2, (f * 2.0.pow(35.0 / 1200.0) / spec.binHz).toInt() + 1)
+            if (hi <= lo) continue
+            var peak = 0.0
+            for (i in lo..hi) peak = max(peak, m[i])
+            // Tło: mediana widma w paśmie f*0.8..f*1.25 poza oknem piku.
+            val bl = max(1, (f * 0.8 / spec.binHz).toInt())
+            val bh = min(m.size - 2, (f * 1.25 / spec.binHz).toInt())
+            val vals = ArrayList<Double>()
+            var i = bl
+            while (i <= bh) { if (i < lo - 3 || i > hi + 3) vals.add(m[i]); i += 2 }
+            if (vals.size < 8) continue
+            vals.sort()
+            val med = vals[vals.size / 2]
+            if (peak > 4.0 * med && peak > 0.0) return true
+        }
+        return false
+    }
+
     /** Okno analizy: [cur] od ostatniego uderzenia, [pre] to dźwięk tuż przed nim (do odjęcia dźwięku wybrzmiewającego). */
     private class Windows(val cur: DoubleArray, val pre: DoubleArray?, val onset: Boolean, val strength: Double = 0.0, val level: Double = 0.0, val late: DoubleArray? = null)
 

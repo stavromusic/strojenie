@@ -406,6 +406,7 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
         val noisy = r.quality == Quality.GOOD && held != null && held.midi == r.midi && r.snr < 60.0 &&
             kotlin.math.abs(1200.0 * kotlin.math.ln(r.f0 / held.f0) / kotlin.math.ln(2.0)) > 12.0
         var newHarmMidi = 0
+        var tailKeep = false
         var newHarmonics: List<pl.strojenie.fortepianow.engine.Partial>? = null
         // Ogon wybrzmiewania: gdy sygnał spadł poniżej ~1/4 szczytu tej nuty, odczyt zostaje zatrzymany
         // (jak w aplikacji wzorcowej); pasma stroboskopu dalej się poruszają z ostatnim odchyleniem.
@@ -448,12 +449,16 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             // Pomiar zostaje na ekranie do następnego dźwięku (jak w aplikacji wzorcowej).
             val g = lastGood
             if (g != null && (s.lockedMidi == null || s.lockedMidi == g.midi)) shown = g.copy(stale = true)
+            // Zwykła analiza już nie działa (został prawie sam ton podstawowy), ale ton wciąż słychać: pasma stroboskopu
+            // żyją dalej z ostatnim odchyleniem, jak w aplikacji wzorcowej.
+            if (g != null && now - lastLiveAt < 1500L + 0L && session?.tailAlive(g.f0, g.inharmonicityB) == true) tailKeep = true
         }
         // Pasma stroboskopu żyją, dopóki analiza dźwięku trwa (także w ogonie wybrzmiewania) i mikrofon wciąż coś słyszy.
         if (r.quality == Quality.GOOD && !r.stale && r.settled) lastLiveAt = now
         val lv = session?.micLevel()
         val sounding = lv == null || lv.signalDb > lv.floorDb + 3.0
-        val live = now - lastLiveAt < 1500L && sounding
+        if (tailKeep) lastLiveAt = now
+        val live = now - lastLiveAt < 1500L && (sounding || tailKeep)
         val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
         _state.update { it.copy(reading = shown, midi = midi, strobeLive = live, harmonics = newHarmonics ?: it.harmonics,
             harmonicsMidi = if (newHarmonics != null) newHarmMidi else it.harmonicsMidi) }

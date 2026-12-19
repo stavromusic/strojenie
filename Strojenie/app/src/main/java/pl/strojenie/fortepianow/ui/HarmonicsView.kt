@@ -67,7 +67,8 @@ fun HarmonicsView(
         val maxA = la.maxOfOrNull { it.amplitude } ?: 0.0
         val maxB = lb.maxOfOrNull { it.amplitude } ?: 0.0
         val alpha = if (stale) 0.9f else 1f
-        val barW = (w * 0.6f).roundToInt().toFloat().coerceAtLeast(3f)     // szerokość czarnego klawisza
+        val barW = (w * 0.56f).roundToInt().toFloat().coerceAtLeast(3f)     // nieco węższy niż czarny klawisz, żeby sąsiednie słupki się nie zlewały
+        val outline = max(1.5f, density * 1.2f)                          // obwódka w kolorze tła rozdzielająca słupki
         val rad = barW * 0.2f                                                  // lekko zaokrąglona tylko góra
         val topGap = 3.dp.toPx()
 
@@ -95,6 +96,8 @@ fun HarmonicsView(
                     topLeftCornerRadius = CornerRadius(rad, rad), topRightCornerRadius = CornerRadius(rad, rad),
                     bottomRightCornerRadius = CornerRadius.Zero, bottomLeftCornerRadius = CornerRadius.Zero))
             }
+            // Obwódka w kolorze tła: odcina słupek od sąsiadów.
+            drawRect(pal.panel, Offset(x0 - outline, y0 - outline), Size(barW + 2f * outline, h - y0 + outline))
             // Jednolity kolor + efekt 3D: jasny pas z lewej, cień z prawej, jasna czapka u góry (walec).
             drawPath(path, c)
             clipPath(path) {
