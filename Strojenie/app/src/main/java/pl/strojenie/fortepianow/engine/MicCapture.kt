@@ -253,8 +253,9 @@ class TuningSession(private val capture: AudioSource) {
      * Służy do utrzymania pasm stroboskopu, gdy zwykła analiza (wymaga kilku alikwotów) już nie działa.
      */
     fun tailAlive(f0: Double, b: Double): Boolean {
-        if (f0 <= 0.0 || capture.availableSamples < 16384) return false
-        val spec = Spectrum.from(capture.latestWindow(16384), rate(), 32768)
+        if (f0 <= 0.0 || capture.availableSamples < 32768) return false
+        // Dłuższe okno (ok. 0,74 s) wyławia słabszy, wciąż brzmiący ton z szumu niż krótkie.
+        val spec = Spectrum.from(capture.latestWindow(32768), rate(), 65536)
         val m = spec.magnitude
         for (n in 1..3) {
             val f = n * f0 * sqrt(1.0 + b * n * n)
@@ -273,7 +274,7 @@ class TuningSession(private val capture: AudioSource) {
             if (vals.size < 8) continue
             vals.sort()
             val med = vals[vals.size / 2]
-            if (peak > 4.0 * med && peak > 0.0) return true
+            if (peak > 3.0 * med && peak > 0.0) return true
         }
         return false
     }

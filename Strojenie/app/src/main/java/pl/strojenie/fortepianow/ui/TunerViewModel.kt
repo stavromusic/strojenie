@@ -501,14 +501,16 @@ class TunerViewModel(app: Application) : AndroidViewModel(app) {
             if (g != null && (s.lockedMidi == null || s.lockedMidi == g.midi)) shown = g.copy(stale = true)
             // Zwykła analiza już nie działa (został prawie sam ton podstawowy), ale ton wciąż słychać: pasma stroboskopu
             // żyją dalej z ostatnim odchyleniem, jak w aplikacji wzorcowej.
-            if (g != null && now - lastLiveAt < 1500L + 0L && session?.tailAlive(g.f0, g.inharmonicityB) == true) tailKeep = true
+            if (g != null && now - lastLiveAt < 3000L && session?.tailAlive(g.f0, g.inharmonicityB) == true) tailKeep = true
         }
         // Pasma stroboskopu żyją, dopóki analiza dźwięku trwa (także w ogonie wybrzmiewania) i mikrofon wciąż coś słyszy.
-        if (r.quality == Quality.GOOD && !r.stale && r.settled) lastLiveAt = now
+        // (Flaga "settled" służy tylko do pomiaru B: poniżej 1 kHz po pierwszym odczycie nie jest już liczona, bo stabilność sprawdzana jest
+        // tylko przy nowej nucie. Odczyt GOOD oznacza, że nuta przeszła już weryfikację.)
+        if (r.quality == Quality.GOOD && !r.stale) lastLiveAt = now
         // (Poziom mikrofonu względem szumu nie jest tu sprawdzany: szum liczony jest z ostatnich sekund, więc wybrzmiewający
         // ton sam stawał się "szumem" i pasma gasły po ok. sekundzie.)
         if (tailKeep) lastLiveAt = now
-        val live = now - lastLiveAt < 1500L
+        val live = now - lastLiveAt < 3000L
         val midi = s.lockedMidi ?: if (shown.quality == Quality.GOOD || shown.stale) shown.midi.takeIf { it != 0 } ?: s.midi else s.midi
         _state.update { it.copy(reading = shown, midi = midi, strobeLive = live, harmonics = newHarmonics ?: it.harmonics,
             harmonicsMidi = if (newHarmonics != null) newHarmMidi else it.harmonicsMidi) }
